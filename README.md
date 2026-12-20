@@ -9,9 +9,16 @@ Currently the code only works for three-dimensional systems, and care should be 
 
 Knowledge of Quantum Espresso (especially ph.x) and BoltzTraP is needed, and please consult their manuals for input explanation.
 
-## Installation
+ ## Installation
 
-Apply the corresponding patches for BoltzTraP and QE and compile as usual.
+ Apply the corresponding patches for BoltzTraP and QE and compile as usual.
+
+### dm-qe / QE 8.0dev GPU port (this fork)
+
+For the current `dm_qe` QE 8 tree (CUDA/OpenACC + Libxc), use the QE 8 overlay
+in `src/qe8-overlay/` instead of the QE 6.3 patch. See
+[`README_DMQE.md`](README_DMQE.md) for build instructions, the
+r2SCAN/VCA/SOC workflow, and GPU notes.
 
 BoltzTraP:
 1. Download and unpack BoltzTraP 1.2.5 as boltztrap-1.2.5:
@@ -63,6 +70,11 @@ The input for **epic.x** is rather similar to epa.x, as it reads the epa.k file 
 | `6.6992  0.0027211 200 5 8` | CBM, dE\_c, N\_E\_c, nbnd\_min\_c, nbnd\_max\_c                    |
 | `0.2 0.005`                 | Electron and phonon smearing paramters in eV                       |
 
+Optional 7th line: path to an external eigenvalue file (`nk nb` header, then
+`kx ky kz e1 e2 ...` records with crystal-coordinate k and eV energies) used
+in place of the eigenvalues stored in `epa.k`. See `README_DMQE.md` for the
+r2SCAN mixed-functional and VCA/SOC workflow.
+
 For line 4 and 5:
 | Symbol                                               | Explanation                                                                               |
 |------------------------------------------------------|-------------------------------------------------------------------------------------------|
@@ -87,7 +99,7 @@ The input for **tau.epic.x**:
 | Lines             | Description                                                                                                                         |
 |-------------------|-------------------------------------------------------------------------------------------------------------------------------------|
 | `Si`              | prefix, same as QE, BoltzTraP and epic.x                                                                                            |
-| `2`               | spin degeneracy (2 for nspin = 1, 1 for nspin = 2)                                                                                  |
+| `2`               | spin degeneracy (2 for nspin = 1; 1 for nspin = 2 or noncollinear/SOC nspin = 4)                                                     |
 | `300`             | temperature in K                                                                                                                    |
 | `6.5 6.51`        | lowest and highest chemical potential (Fermi level) in eV                                                                           |
 | `2`               | number of chemical potential to sample. Optional: an extra number to define a desired carrier density in m^-3 (positive for n-dope) |

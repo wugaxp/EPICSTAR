@@ -1,0 +1,620 @@
+!
+! Copyright (C) 2001-2012 Quantum ESPRESSO group
+! This file is distributed under the terms of the
+! GNU General Public License. See the file `License'
+! in the root directory of the present distribution,
+! or http://www.gnu.org/copyleft/gpl.txt .
+!
+!--------------------------------------------------------------------
+program frohlich
+!--------------------------------------------------------------------
+!
+!  This program
+!  - reads a dynamical matrix file produced by the phonon code
+!  - adds the nonanalytical part (if Z* and epsilon are read from file),
+!    applies the chosen Acoustic Sum Rule (if q=0)
+!  - diagonalise the dynamical matrix
+!  - calculates IR and Raman cross sections (if Z* and Raman tensors
+!    are read from file, respectively)
+!  - calculates spherical-averged Frohlich coupling strength (by Deng TQ)
+!  - writes the results to files, both for inspection and for plotting
+!
+!  Input data (namelist "input")
+!
+!  fildyn  character input file containing the dynamical matrix
+!                    (default: fildyn='matdyn')
+!  q(3)      real    calculate LO modes (add nonanalytic terms) along
+!                    the direction q (cartesian axis, default: q=(0,0,0) )
+!  amass(nt) real    mass for atom type nt, amu
+!                    (default: amass is read from file fildyn)
+!  asr   character   indicates the type of Acoustic Sum Rule imposed
+!                     - 'no': no Acoustic Sum Rules imposed (default)
+!                     - 'simple':  previous implementation of the asr used
+!                     (3 translational asr imposed by correction of
+!                     the diagonal elements of the dynamical matrix)
+!                     - 'crystal': 3 translational asr imposed by optimized
+!                     correction of the dyn. matrix (projection).
+!                     - 'one-dim': 3 translational asr + 1 rotational asr
+!                     imposed by optimized correction of the dyn. mat. (the
+!                     rotation axis is the direction of periodicity; it
+!                     will work only if this axis considered is one of
+!                     the cartesian axis).
+!                     - 'zero-dim': 3 translational asr + 3 rotational asr
+!                     imposed by optimized correction of the dyn. mat.
+!                     Note that in certain cases, not all the rotational asr
+!                     can be applied (e.g. if there are only 2 atoms in a
+!                     molecule or if all the atoms are aligned, etc.).
+!                     In these cases the supplementary asr are cancelled
+!                     during the orthonormalization procedure (see below).
+!                     Finally, in all cases except 'no' a simple correction
+!                     on the effective charges is performed (same as in the
+!                     previous implementation).
+!  axis    integer    indicates the rotation axis for a 1D system
+!                     (1=Ox, 2=Oy, 3=Oz ; default =3)
+!  lfroh   logical    .true. to calculate Frohlich coupling strength
+!                     Note!!! Currently only designed for 3D materials
+!                     (default: lfroh=.false.)
+!  nmesh   integer    number of angular sampling points for q vector
+!                     used for spherical averaging
+!                     over both polar and azimuthal angle
+!                     (default: nmesh=11)
+!  lperm   logical    .true. to calculate Gamma-point mode contributions to
+!                     dielectric permittivity tensor
+!                     (default: lperm=.false.)
+!  lplasma logical    .true. to calculate Gamma-point mode effective plasma 
+!                     frequencies, automatically triggers lperm = .true. 
+!                     (default: lplasma=.false.)
+!  filout  character output file containing phonon frequencies and normalized
+!                    phonon displacements (i.e. eigenvectors divided by the
+!                    square root of the mass and then normalized; they are
+!                    not orthogonal)
+!                    (default: filout='dynmat.out')
+!  fileig  character output file containing phonon frequencies and eigenvectors
+!                    of the dynamical matrix (they are orthogonal)
+!                    (default: fileig=' ')
+!  filmol  character as above, in a format suitable for 'molden'
+!                    (default: filmol='dynmat.mold')
+!  filxsf  character as above, in axsf format suitable for xcrysden
+!                    (default: filxsf='dynmat.axsf')
+!  loto_2d logical set to .true. to activate two-dimensional treatment of LO-TO splitting.
+!
+  USE kinds, ONLY: DP
+! USE mp,         ONLY : mp_bcast
+! USE mp_global,  ONLY : mp_startup, mp_global_end
+! USE mp_world,   ONLY : world_comm
+  USE io_global,  ONLY : ionode, ionode_id, stdout
+  USE environment, ONLY : environment_start, environment_end
+  USE io_dyn_mat,  ONLY : read_dyn_mat_param, read_dyn_mat_header, &
+                         read_dyn_mat, read_dyn_mat_tail
+  USE constants,   ONLY : amu_ry, pi, tpi, fpi, eps8, &
+                          RY_TO_CMM1, AU_PS, &
+                          RYTOEV, BOHR_RADIUS_ANGS
+  USE dynamical
+  USE rigid,       ONLY: dyndiag, nonanal
+  !
+  implicit none
+  integer, parameter :: ntypx = 10
+  character(len=256):: fildyn, filout, filmol, filxsf, fileig
+  character(len=6) :: atm(ntypx)
+  character(len=10) :: asr
+  logical :: lread, gamma_, gamma, loto_2d
+  complex(DP), allocatable :: z(:,:)
+  real(DP) :: amass(ntypx), amass_(ntypx), eps0(3,3), qeq, inveps(3,3), a0, omega, &
+       at(3,3), bg(3,3), q(3), q_(3), buffer
+  real(DP), allocatable :: w2(:)
+  integer :: nat, na, nt, ntyp, iout, axis, nspin_mag, ios, i, j
+  real(DP) :: celldm(6)
+  logical :: xmldyn, lrigid, lraman, lperm, lplasma, lfroh
+  logical, external :: has_xml
+  integer :: ibrav, nqs
+  integer, allocatable :: itau(:)
+  ! number of uniform sampling over theta and phi
+  integer :: nmesh
+  ! direction vector of q, angle theta and phi in spherical coordinates
+  real(DP) :: qhat(3), theta, phi, dx, dy
+  ! uniform sampling over theta and phi for simpson integration
+  real(DP), allocatable :: q2gl2_theta_phi(:,:,:), w_theta_phi(:,:,:)
+  ! spherical averaged |q|^2|g^l|^2
+  real(DP), allocatable :: q2gl2(:), wavg(:)
+  ! uniform sampling over theta and phi for simpson integration
+  real(DP), allocatable :: inveps_r_theta_phi(:,:,:)
+  ! spherical averaged inverse eps_r
+  real(DP), allocatable :: inveps_r(:)
+  ! work space for dynamic matrix
+  complex(DP), allocatable :: dyn_work(:,:,:,:)
+  ! work space for matching branch by similarity
+  complex(DP), allocatable :: tmp_z(:,:)
+  real(DP), allocatable :: abs_similarity(:,:), tmp_w2(:)
+  logical, allocatable :: mask(:)
+  integer :: location(1), nu, nv
+  namelist /input/ amass, asr, axis, fildyn, filout, filmol, filxsf, &
+                   fileig, lperm, lplasma, q, loto_2d, lfroh, nmesh
+  INTRINSIC sin, cos
+  !
+  ! code is parallel-compatible but not parallel
+  !
+! CALL mp_startup()
+! CALL environment_start('FROHLICH')
+  !
+  IF (ionode) CALL input_from_file ( )
+  !
+  asr  = 'no'
+  axis = 3
+  fildyn='matdyn'
+  filout='dynmat.out'
+  filmol='dynmat.mold'
+  filxsf='dynmat.axsf'
+  fileig=' '
+  amass(:)=0.0d0
+  q(:)=0.0d0
+  lperm=.false.
+  lplasma=.false.
+  lfroh=.false.
+  loto_2d=.false.
+  nmesh = 11
+  !
+  IF (ionode) read (5,input, iostat=ios)
+  ! for simpson, nmesh should be odd
+  nmesh = (nmesh / 2) * 2 + 1
+
+! CALL mp_bcast(ios, ionode_id, world_comm)
+  CALL errore('dynmat', 'reading input namelist', ABS(ios))
+  !
+! CALL mp_bcast(asr,ionode_id, world_comm)
+! CALL mp_bcast(axis,ionode_id, world_comm)
+! CALL mp_bcast(amass,ionode_id, world_comm)
+! CALL mp_bcast(fildyn,ionode_id, world_comm)
+! CALL mp_bcast(filout,ionode_id, world_comm)
+! CALL mp_bcast(filmol,ionode_id, world_comm)
+! CALL mp_bcast(fileig,ionode_id, world_comm)
+! CALL mp_bcast(filxsf,ionode_id, world_comm)
+! CALL mp_bcast(q,ionode_id, world_comm)
+! CALL mp_bcast(nmesh,ionode_id, world_comm)
+  !
+  IF (ionode) inquire(file=fildyn,exist=lread)
+! CALL mp_bcast(lread, ionode_id, world_comm)
+  IF (lread) THEN
+     IF (ionode) WRITE(6,'(/5x,a,a)') 'Reading Dynamical Matrix from file '&
+                                     , TRIM(fildyn)
+  ELSE
+     CALL errore('dynmat', 'File '//TRIM(fildyn)//' not found', 1)
+  END IF
+  !
+  ntyp = ntypx ! avoids spurious out-of-bound errors
+  xmldyn=has_xml(fildyn)
+  IF (xmldyn) THEN
+     CALL read_dyn_mat_param(fildyn,ntyp,nat)
+     ALLOCATE (m_loc(3,nat))
+     ALLOCATE (tau(3,nat))
+     ALLOCATE (ityp(nat))
+     ALLOCATE (zstar(3,3,nat))
+     ALLOCATE (dchi_dtau(3,3,3,nat) )
+     CALL read_dyn_mat_header(ntyp, nat, ibrav, nspin_mag, &
+             celldm, at, bg, omega, atm, amass_, tau, ityp, &
+             m_loc, nqs, lrigid, eps0, zstar, lraman, dchi_dtau)
+     IF (nqs /= 1) CALL errore('dynmat','only q=0 matrix allowed',1)
+     a0=celldm(1) ! define alat
+     ALLOCATE (dyn(3,3,nat,nat) )
+     CALL read_dyn_mat(nat,1,q_,dyn(:,:,:,:))
+     CALL read_dyn_mat_tail(nat)
+     IF(asr.ne.'no') THEN
+         CALL set_asr ( asr, axis, nat, tau, dyn, zstar )
+     END IF
+     IF (ionode) THEN
+        DO nt=1, ntyp
+           IF (amass(nt) <= 0.0d0) amass(nt)=amass_(nt)
+        END DO
+     END IF
+  ELSE
+     IF (ionode) THEN
+        CALL readmat2 ( fildyn, asr, axis, nat, ntyp, atm, a0, &
+                        at, omega, amass_, eps0, q_ )
+        DO nt=1, ntyp
+           IF (amass(nt) <= 0.0d0) amass(nt)=amass_(nt)/amu_ry
+        END DO
+     END IF
+  ENDIF
+  !
+  IF (ionode) THEN
+     !
+     ! from now on, execute on a single processor
+     !
+     gamma_ = ( abs( q_(1)**2+q_(2)**2+q_(3)**2 ) < 1.0d-8 )
+     gamma  = ( abs( q (1)**2+q (2)**2+q (3)**2 ) < 1.0d-8 )
+     !
+     IF (gamma_ .and. lfroh .and. gamma) THEN
+        ALLOCATE (q2gl2_theta_phi(3*nat,nmesh,nmesh) )
+        ALLOCATE (w_theta_phi(3*nat,nmesh,nmesh) )
+        ALLOCATE (inveps_r_theta_phi(1,nmesh,nmesh) )
+        ALLOCATE (q2gl2(3*nat) )
+        ALLOCATE (wavg(3*nat) )
+        ALLOCATE (inveps_r(1) )
+        ALLOCATE (abs_similarity(3*nat,3*nat) )
+        ALLOCATE (mask(3*nat) )
+        ALLOCATE (tmp_w2(3*nat) )
+        ALLOCATE (dyn_work(3,3,nat,nat) )
+        ALLOCATE (itau(nat))
+        DO na=1,nat
+           itau(na)=na
+        END DO
+        ALLOCATE ( z(3*nat,3*nat), w2(3*nat) )
+        dy = pi  / dble(nmesh-1)
+        dx = tpi / dble(nmesh-1)
+        DO i = 1, nmesh ! sampling phi
+           phi = dy * dble(i-1)
+           DO j = 1, nmesh ! sampling theta
+              theta = dx * dble(j-1)
+              ! generate direction vector \hat{q}
+              qhat(1) = cos(theta) * sin(phi)
+              qhat(2) = sin(theta) * sin(phi)
+              qhat(3) =              cos(phi)
+              qeq = (qhat(1)*(eps0(1,1)*qhat(1)+eps0(1,2)*qhat(2)+eps0(1,3)*qhat(3))+      &
+                    &qhat(2)*(eps0(2,1)*qhat(1)+eps0(2,2)*qhat(2)+eps0(2,3)*qhat(3))+      &
+                    &qhat(3)*(eps0(3,1)*qhat(1)+eps0(3,2)*qhat(2)+eps0(3,3)*qhat(3)))/     &
+                    &(qhat(1)**2 + qhat(2)**2 + qhat(3)**2)
+              DO nu = 1, 3
+                 DO nv = 1, 3
+                    inveps(nv,nu) = qhat(nv)*qhat(nu)/qeq/qeq/(qhat(1)**2+qhat(2)**2+qhat(3)**2)
+                 END DO
+              END DO
+              inveps_r_theta_phi(1,j,i) = sin(phi)/qeq
+              dyn_work = dyn
+              ! add nonanalytical part and diagonalize
+              CALL nonanal ( nat, nat, itau, eps0, qhat, zstar, omega, dyn_work )
+              CALL dyndiag(nat,ntyp,amass,ityp,dyn_work,w2,z)
+              ! ... order phonon dispersions using similarity of eigenvalues
+              ! ... Courtesy of Takeshi Nishimatsu, IMR, Tohoku University 
+              IF (.NOT.ALLOCATED(tmp_z)) THEN
+                 ALLOCATE(tmp_z(3*nat,3*nat))
+              ELSE
+                 abs_similarity = ABS ( MATMUL ( CONJG( TRANSPOSE(z)), tmp_z ) )
+                 mask(:) = .true.
+                 DO na=1,3*nat
+                    location = maxloc( abs_similarity(:,na), mask(:) )
+                    mask(location(1)) = .false.
+                    tmp_w2(na) = w2(location(1))
+                    tmp_z(:,na) = z(:,location(1))
+                 END DO
+                 w2(:) = tmp_w2(:)
+                 z(:,:)= tmp_z(:,:)
+              END IF
+              tmp_z(:,:) = z(:,:)
+              CALL polar_mode_vertex_samp(nat,inveps,z,zstar,w2,omega,q2gl2_theta_phi(:,j,i))
+              DO na = 1,3*nat
+                 IF (w2(na) > eps8) THEN
+                    w_theta_phi(na,j,i)     = sqrt(w2(na)) * sin(phi)
+                    q2gl2_theta_phi(na,j,i) = q2gl2_theta_phi(na,j,i) * sin(phi)
+                 ELSE
+                    w_theta_phi(na,j,i)     = -sqrt(abs(w2(na))) * sin(phi)
+                    q2gl2_theta_phi(na,j,i) = 0.d0
+                 END IF
+              END DO
+           END DO ! sampling theta
+        END DO ! sampling phi
+        call simp2(3*nat, nmesh, nmesh, q2gl2_theta_phi, dx, dy, q2gl2)
+        call simp2(3*nat, nmesh, nmesh, w_theta_phi,     dx, dy, wavg)
+        call simp2(1    , nmesh, nmesh, inveps_r_theta_phi, dx, dy, inveps_r)
+        q2gl2 = q2gl2 / fpi
+        wavg  = wavg  / fpi
+        inveps_r  = inveps_r / fpi
+        !
+        ! sort according to wavg
+        DO na = 1, 3*nat
+           location(1)        = minloc(wavg(na:3*nat),dim=1) + na - 1
+           buffer             = wavg(na)
+           wavg(na)           = wavg(location(1))
+           wavg(location(1))  = buffer
+           buffer             = q2gl2(na)
+           q2gl2(na)          = q2gl2(location(1))
+           q2gl2(location(1)) = buffer
+        END DO
+        !
+        WRITE(6,*)
+        WRITE(6,'("# mode    freq             |q|^2|g^l|^2           rate")')
+        WRITE(6,'("#        [cm^-1]          [eV^2 Ang^{-2}]         THz")')
+        OPEN (unit=20,file=TRIM(fildyn)//'.froh',status='unknown',form='formatted')
+        WRITE(20,'("# mode    freq             |q|^2|g^l|^2           rate")')
+        WRITE(20,'("#        [cm^-1]          [eV^2 Ang^{-2}]         THz")')
+        DO na = 1, 3*nat
+           IF (wavg(na) > 1.d-4) THEN
+              WRITE(6,'(i5,f14.6,2e22.10)') na,wavg(na)*RY_TO_CMM1, &
+                     q2gl2(na) * RYTOEV**2 / BOHR_RADIUS_ANGS**2, & 
+                     q2gl2(na) *omega /pi /sqrt(4.0d0*wavg(na)) / ( exp(wavg(na)/0.026*RYTOEV) -1.0)/ AU_PS / 2.0
+              WRITE(20,'(i5,f14.6,2e22.10)') na,wavg(na)*RY_TO_CMM1, &
+                     q2gl2(na) * RYTOEV**2 / BOHR_RADIUS_ANGS**2, & 
+                     q2gl2(na) *omega /pi /sqrt(4.0d0*wavg(na)) / ( exp(wavg(na)/0.026*RYTOEV) -1.0)/ AU_PS / 2.0
+           ELSE
+              WRITE(6,'(i5,f14.6,2e22.10)') na,wavg(na)*RY_TO_CMM1, &
+                     q2gl2(na) * RYTOEV**2 / BOHR_RADIUS_ANGS**2, & 
+                     0.0
+              WRITE(20,'(i5,f14.6,2e22.10)') na,wavg(na)*RY_TO_CMM1, &
+                     q2gl2(na) * RYTOEV**2 / BOHR_RADIUS_ANGS**2, & 
+                     0.0
+           END IF
+        END DO
+        WRITE(20,'(a)') 'eps_r'
+        WRITE(20,'(f14.6)') 1.d0/inveps_r(1)
+        CLOSE(unit=20)
+     ELSE
+        IF (gamma_ .and. .not.loto_2d) THEN
+           ALLOCATE (itau(nat))
+           DO na=1,nat
+              itau(na)=na
+           END DO
+           CALL nonanal ( nat, nat, itau, eps0, q, zstar, omega, dyn )
+           DEALLOCATE (itau)
+        END IF
+        !
+        ALLOCATE ( z(3*nat,3*nat), w2(3*nat) )
+        CALL dyndiag(nat,ntyp,amass,ityp,dyn,w2,z)
+        !
+        IF (filout.eq.' ') then
+           iout=6
+        ELSE
+           iout=4
+           OPEN (unit=iout,file=filout,status='unknown',form='formatted')
+        END IF
+        CALL writemodes(nat,q_,w2,z,iout)
+        IF(iout .ne. 6) close(unit=iout)
+        IF (fileig .ne. ' ') THEN
+          OPEN (unit=15,file=TRIM(fileig),status='unknown',form='formatted')
+          CALL write_eigenvectors (nat,ntyp,amass,ityp,q_,w2,z,15)
+          CLOSE (unit=15)
+        ENDIF
+        CALL writemolden (filmol, gamma_, nat, atm, a0, tau, ityp, w2, z)
+        CALL writexsf (filxsf, gamma_, nat, atm, a0, at, tau, ityp, z)
+        IF (gamma_) THEN 
+           CALL RamanIR (nat, omega, w2, z, zstar, eps0, dchi_dtau)
+           IF (lperm .OR. lplasma) THEN
+               CALL polar_mode_permittivity(nat,eps0,z,zstar,w2,omega, &
+                                            lplasma)
+               IF ( ABS( q(1)**2+q(2)**2+q(3)**2 ) > 1.0d-8 ) &
+                  WRITE(6,'(5x,a)') 'BEWARE: phonon contribution to &
+                  & permittivity computed with TO-LO splitting'
+           ENDIF
+           IF (lfroh .and. .not. gamma) THEN
+               qeq = (q(1)*(eps0(1,1)*q(1)+eps0(1,2)*q(2)+eps0(1,3)*q(3))+      &
+                    & q(2)*(eps0(2,1)*q(1)+eps0(2,2)*q(2)+eps0(2,3)*q(3))+      &
+                    & q(3)*(eps0(3,1)*q(1)+eps0(3,2)*q(2)+eps0(3,3)*q(3))) /    &
+                    &(q(1)**2 + q(2)**2 + q(3)**2)
+               DO nu = 1, 3
+                  DO nv = 1, 3
+                     inveps(nv,nu) = q(nv)*q(nu)/qeq/qeq/(q(1)**2+q(2)**2+q(3)**2)
+                  END DO
+               END DO
+               CALL polar_mode_vertex_prt(nat,inveps,z,zstar,w2,omega)
+           ENDIF
+        ENDIF
+     ENDIF
+  ENDIF
+  !
+  IF (xmldyn) THEN
+     DEALLOCATE (m_loc)
+     DEALLOCATE (tau)
+     DEALLOCATE (ityp)
+     DEALLOCATE (zstar)
+     DEALLOCATE (dchi_dtau)
+     DEALLOCATE (dyn)
+  ENDIF
+  !
+! CALL environment_end('FROHLICH')
+  !
+! CALL mp_global_end()
+  !
+end program frohlich
+!
+!----------------------------------------------------------------------
+subroutine polar_mode_vertex_samp( nat, inveps, z, zstar, w2, omega, q2gl2)
+  !----------------------------------------------------------------------
+
+  !
+  ! Algorithm from Fennie and Rabe, Phys. Rev. B 68, 184111 (2003)
+  !
+  USE kinds, ONLY: DP
+  USE constants, ONLY :fpi, eps8, e2, &
+                       AMU_RY, RY_TO_CMM1, &
+                       RYTOEV, BOHR_RADIUS_ANGS
+  implicit none
+  !number of atoms
+  integer, intent(in) :: nat
+ 
+  !angular averaged dyadic \hat{q}\hat{q} / (\hat{q} \cdot \epsilon^\inf \cdot \hat{q})
+  real(DP), intent(in) :: inveps(3,3)
+ 
+  !displacement eigenvectors
+  complex(DP), intent(in) :: z(3*nat,3*nat)
+ 
+  !born effective charges
+  real(DP), intent(in) :: zstar(3,3,nat)
+ 
+  !square of the phonon frequencies
+  real(DP), intent(in) :: w2(3*nat)
+ 
+  !cell volume
+  real(DP), intent(in) :: omega
+ 
+  !angular average times |q|^2
+  ! |q|^2 (4 \pi)^{-1} \int d\theta d\phi sin(\phi) |g^L|^2
+  real(DP), intent(out) :: q2gl2(3*nat)
+ 
+  !mode index
+  integer :: imode
+ 
+  !atom index
+  integer :: iat
+ 
+  !atom vector component index
+  integer :: iat_component
+ 
+  !Cartesian direction indices
+  integer :: i, j
+ 
+  !mode effective charge
+  real(DP) :: meffc(3)
+
+  !Calculate contributions by mode
+  DO imode = 1,3*nat
+   
+     ! Calculate the mode effective charge
+     meffc = 0.0d0
+     DO i = 1 , 3
+        DO iat = 1 , nat
+           DO j = 1, 3
+              iat_component = 3*(iat-1) + j
+ 
+              ! Equation (3) of Finnie and Rabe
+              ! Rydberg units = (e / sqrt(2)) * Bohr
+              meffc(i) = meffc(i) + zstar(i,j,iat)*z(iat_component,imode)* &
+                                    sqrt(AMU_RY)
+ 
+           END DO
+        END DO
+     END DO
+
+     ! Calculate the spherical averaged Frohlich vertex
+     q2gl2(imode) = 0.0d0
+     IF (w2(imode) > eps8) THEN
+        DO i = 1 , 3
+           DO j = 1 , 3
+              q2gl2(imode) = q2gl2(imode) + meffc(j) * inveps(j,i) * meffc(i)
+           END DO
+        END DO
+        q2gl2(imode) = q2gl2(imode) * (fpi * e2 / omega)**2 / AMU_RY / 2.0 / sqrt(w2(imode))
+     END IF
+  END DO
+  
+end subroutine polar_mode_vertex_samp
+!----------------------------------------------------------------------
+subroutine polar_mode_vertex_prt( nat, inveps, z, zstar, w2, omega)
+  !----------------------------------------------------------------------
+
+  !
+  ! Algorithm from Fennie and Rabe, Phys. Rev. B 68, 184111 (2003)
+  !
+  USE kinds, ONLY: DP
+  USE constants, ONLY :fpi, eps8, e2, &
+                       AMU_RY, RY_TO_CMM1, &
+                       RYTOEV, BOHR_RADIUS_ANGS
+  implicit none
+  !number of atoms
+  integer, intent(in) :: nat
+ 
+  !angular averaged dyadic \hat{q}\hat{q} / (\hat{q} \cdot \epsilon^\inf \cdot \hat{q})
+  real(DP), intent(in) :: inveps(3,3)
+ 
+  !displacement eigenvectors
+  complex(DP), intent(in) :: z(3*nat,3*nat)
+ 
+  !born effective charges
+  real(DP), intent(in) :: zstar(3,3,nat)
+ 
+  !square of the phonon frequencies
+  real(DP), intent(in) :: w2(3*nat)
+ 
+  !cell volume
+  real(DP), intent(in) :: omega
+ 
+  !mode index
+  integer :: imode
+ 
+  !atom index
+  integer :: iat
+ 
+  !atom vector component index
+  integer :: iat_component
+ 
+  !Cartesian direction indices
+  integer :: i, j
+ 
+  !mode effective charge
+  real(DP) :: meffc(3)
+
+  !frequency
+  real(DP) :: freq
+ 
+  !angular average times |q|^2
+  ! |q|^2 (4 \pi)^{-1} \int d\theta d\phi sin(\phi) |g^L|^2
+  real(DP) :: q2gl2(3*nat)
+ 
+  WRITE(6,*)
+  WRITE(6,'("# mode    freq           Z~*_x         Z~*_y         Z~*_z      &
+            &   |q|^2|g^l|^2")')
+  WRITE(6,'("#        [cm^-1]                  [e*Bohr/sqrt(2)]              &
+            &  [eV^2 Ang^{-2}]")')
+  
+  !Calculate contributions by mode
+  DO imode = 1,3*nat
+   
+     ! Calculate the mode effective charge
+     meffc = 0.0d0
+     DO i = 1 , 3
+        DO iat = 1 , nat
+           DO j = 1, 3
+              iat_component = 3*(iat-1) + j
+ 
+              ! Equation (3) of Finnie and Rabe
+              ! Rydberg units = (e / sqrt(2)) * Bohr
+              meffc(i) = meffc(i) + zstar(i,j,iat)*z(iat_component,imode)* &
+                                    sqrt(AMU_RY)
+ 
+           END DO
+        END DO
+     END DO
+
+     ! Calculate the spherical averaged Frohlich vertex
+     q2gl2(imode) = 0.0d0
+     IF (w2(imode) > eps8) THEN
+        DO i = 1 , 3
+           DO j = 1 , 3
+              q2gl2(imode) = q2gl2(imode) + meffc(j) * inveps(j,i) * meffc(i)
+           END DO
+        END DO
+        q2gl2(imode) = q2gl2(imode) * (fpi * e2 / omega)**2 / AMU_RY  / 2.0 / sqrt(w2(imode))
+     END IF
+    
+     !Mode frequency [units of sqrt(Ry)])
+     freq = sqrt(abs(w2(imode)))
+     IF (w2(imode) < 0.0_DP) freq = -freq
+ 
+     !write out mode index, mode effective charges, 
+     !          mode Frohlich vertex
+     WRITE(6,'(i5,5f14.6)') imode,freq*RY_TO_CMM1,meffc(1),meffc(2),meffc(3), &
+            (q2gl2(imode)) * RYTOEV**2 / BOHR_RADIUS_ANGS**2 
+  END DO
+  
+end subroutine polar_mode_vertex_prt
+!-----------------------------------------------------------------------
+SUBROUTINE simp2(nlead, mesh1, mesh2, func, dx, dy, asum)
+  !-----------------------------------------------------------------------
+  !
+  !     simpson's rule integration. 
+  !
+  USE kinds, ONLY: DP
+  IMPLICIT NONE
+  INTEGER, INTENT(in) :: nlead, mesh1, mesh2
+  real(DP), INTENT(in) :: dx, dy, func (nlead,mesh1,mesh2)
+  real(DP), INTENT(out):: asum(nlead)
+  !
+  INTEGER :: i, j, k
+  real(DP):: tmp_sum(nlead,mesh2)
+  !
+  asum = 0.0d0
+
+  tmp_sum = 0.0d0
+  DO i = 1, mesh2
+     DO j = 2, mesh1 - 1, 2
+        DO k = 1, nlead
+           tmp_sum(k,i) = tmp_sum(k,i) + func(k,j-1,i) + 4.0d0 * func(k,j,i) + func(k,j+1,i)
+        ENDDO
+     ENDDO
+  ENDDO
+  DO i = 2, mesh2 - 1, 2
+     DO k = 1, nlead
+        asum(k) = asum(k) + tmp_sum(k,i-1) + 4.0d0 * tmp_sum(k,i) + tmp_sum(k,i+1)
+     ENDDO
+  ENDDO
+
+  asum = asum * dx *dy / 9.0d0
+
+  RETURN
+END SUBROUTINE simp2

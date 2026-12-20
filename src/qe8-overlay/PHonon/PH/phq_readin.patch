@@ -1,0 +1,14 @@
+diff --git a/PHonon/PH/phq_readin.f90 b/PHonon/PH/phq_readin.f90
+index 701d68f0d..1876f152f 100644
+--- a/PHonon/PH/phq_readin.f90
++++ b/PHonon/PH/phq_readin.f90
+@@ -935,7 +935,8 @@ SUBROUTINE phq_readin()
+   !
+   !YAMBO >
+   IF (elph .AND. .NOT.(lgauss .OR. ltetra) &
+-      .AND. .NOT. (elph_yambo .OR. elph_ahc .OR. elph_print).and..not.elph_mat) &
++      .AND. .NOT. (elph_yambo .OR. elph_ahc .OR. elph_print).and..not.elph_mat &
++      .AND. .NOT. elph_epa) &
+           CALL errore ('phq_readin', 'Electron-phonon only for metals', 1)
+   !YAMBO <
+   IF (elph .AND. fildvscf.EQ.' ' .AND. .NOT. ldvscf_interpolate) &

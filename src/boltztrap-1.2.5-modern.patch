@@ -1,0 +1,38 @@
+--- a/src/BoltzTraP.F90
++++ b/src/BoltzTraP.F90
+@@ -279,7 +279,7 @@
+      icut12=0;icut22=0
+      ! NB : for the moment do not allow lifetimes for phonons: should add 2x lifetimes files, and at least check that grids correspond:
+      !  tau grid is = to electron bs grid, but not necessarily phon grid.
+-     CALL dos(cell, phonbs, spinorbit, phegap, icut12, icut22, lifetbs%engre, .false., &
++     CALL dos(cell, phonbs, spinorbit, phegap, icut12, icut22, phonbs%engre, .false., &
+ &       un_phdos, un_phdosxy, un_phdosxyz, un_v2dos, un_doscurv, un_dosmm1)
+   ENDIF
+ 
+@@ -295,7 +295,7 @@
+        call dosvv(cell,bs,vv,spinorbit,egap,icut12,icut22,un_dos,un_dosxy,un_dosxyz)
+      else
+        write (6,*) 'Calling DOS'
+-       CALL dos(cell,bs,spinorbit,egap,icut12,icut22,lifetbs%engre,tauinput, &
++       CALL dos(cell,bs,spinorbit,egap,icut12,icut22,bs%engre,tauinput, &
+ &               un_dos, un_dosxy, un_dosxyz, un_v2dos, un_doscurv, un_dosmm1)
+ 
+ ! loop over all files of projections
+@@ -313,7 +313,7 @@
+          ALLOCATE(projbs%engre(projbs%nwave,projbs%icut1:projbs%icut2))
+          CALL fite4(cell, projbs)
+          call out_engre(un_projengre, egap, projbs)
+-         CALL dos(cell,bs,spinorbit,egap,icut12,icut22,lifetbs%engre,tauinput, &
++         CALL dos(cell,bs,spinorbit,egap,icut12,icut22,bs%engre,tauinput, &
+ &             un_dos, un_dosxy, un_dosxyz, un_v2dos, un_doscurv, un_dosmm1, &
+ &             projbs%engre, un_dosproj(iproj))
+          call destroy_bandstructure (projbs)
+@@ -342,7 +342,7 @@
+      call boseintegrals(cell, fradix, un_phdos, un_phdosxy, un_phdosxyz)
+   ELSE IF(modus2=='DRAG') THEN
+      write (6,*) 'calling phonon drag routine'
+-     call phonondrag(cell, bs, phonbs, spinorbit, vbm, cbm, fradix, lifetbs%engre,&
++     call phonondrag(cell, bs, phonbs, spinorbit, vbm, cbm, fradix, bs%engre,&
+        &  tauinput, un_dos, un_dosxy, un_dosphdrag)
+   ENDIF
+ 

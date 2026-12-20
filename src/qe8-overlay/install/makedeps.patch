@@ -1,0 +1,13 @@
+diff --git a/install/makedeps.sh b/install/makedeps.sh
+index 6e24c90b0..b2f7085a0 100755
+--- a/install/makedeps.sh
++++ b/install/makedeps.sh
+@@ -149,7 +149,7 @@ for dir in $dirs; do
+              onemkl_blas_omp_offload_lp64"
+ 
+     # list of all cuda-related modules
+-    cudadeps="cublas cudafor curand cufft flops_tracker cusolverdn \
++    cudadeps="cublas cublas_v2 cudafor curand cufft flops_tracker cusolverdn \
+               zhegvdx_gpu dsyevd_gpu dsygvdx_gpu eigsolve_vars     \
+               nvtx_inters"
+ 

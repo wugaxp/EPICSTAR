@@ -1,0 +1,33 @@
+diff --git a/PHonon/PH/Makefile b/PHonon/PH/Makefile
+index b17c1765a..c24dd5b53 100644
+--- a/PHonon/PH/Makefile
++++ b/PHonon/PH/Makefile
+@@ -194,7 +194,7 @@ TLDEPS=pwlibs lrmods
+ include ../../install/tldeps
+ 
+ all : phlibs ph.x dynmat.x matdyn.x q2r.x lambda.x fqha.x q2qstar.x \
+-	alpha2f.x epa.x dvscf_q2r.x postahc.x
++	alpha2f.x epa.x epic.x tau.epic.x frohlich.x dvscf_q2r.x postahc.x
+ 
+ phlibs : libph.a
+ 
+@@ -238,6 +238,19 @@ epa.x : epa.o libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
+ 	$(LD) $(LDFLAGS) -o $@ epa.o libph.a \
+                  $(LRMODS) $(PWOBJS) $(QEMODS) $(QELIBS)
+ 	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
++epic.x : epic.o libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
++	$(LD) $(LDFLAGS) -o $@ epic.o libph.a \
++                 $(LRMODS) $(PWOBJS) $(QEMODS) $(QELIBS)
++	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
++
++tau.epic.x : tau.epic.o
++	$(LD) $(LDFLAGS) -o $@ tau.epic.o
++	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
++
++frohlich.x : frohlich.o libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
++	$(LD) $(LDFLAGS) -o $@ frohlich.o libph.a \
++                 $(LRMODS) $(PWOBJS) $(QEMODS) $(QELIBS)
++	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
+ 
+ dvscf_q2r.x : dvscf_q2r.o libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
+ 	$(LD) $(LDFLAGS) -o $@ dvscf_q2r.o libph.a \
