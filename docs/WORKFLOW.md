@@ -1,0 +1,486 @@
+# EPIC STAR End-to-End Workflow (dm-qe / QE 8 Port)
+
+This document explains the complete workflow implemented by this fork. It is
+written for the QE 8 `dm_qe` tree and the patched BoltzTraP 1.2.5. The
+shorter build instructions are in [`../README_DMQE.md`](../README_DMQE.md);
+the audit findings and validation evidence are in
+[`../docs/AUDIT.md`](AUDIT.md).
+
+## 1. What the calculation produces
+
+EPIC STAR computes energy-dependent electron-phonon and impurity scattering
+rates and then solves the scalar-relaxation-time Boltzmann transport equation
+(BTE). The main stages are:
+
+1. `pw.x` and `ph.x` produce the electronic structure, phonons, and EPA
+   electron-phonon matrix elements (`prefix.epa.k`).
+2. `epic.x` accumulates the generalized Eliashberg functions
+   (`prefix.epic.g2`, `prefix.epic.invq2`, `prefix.epic.F`).
+3. `qe2boltz-epic.py` converts a dense NSCF `pw.x` output to BoltzTraP input
+   and optionally writes the external eigenvalue file used by `epic.x`.
+4. Patched `BoltzTraP` generates `prefix.transdos`, `prefix.sigxx`, and
+   `prefix.curv`.
+5. `tau.epic.x` reads the transport distribution and Eliashberg functions and
+   writes `sigma`, mobility, Seebeck, power factor, and electronic thermal
+   conductivity for electron-only, hole-only, and total contributions.
+
+The central BTE transport moments are
+
+\[
+K^p_{\alpha\beta} = \int \Sigma_{\alpha\beta}(E)
+(E-\mu)^p \left[-\frac{\partial f^0}{\partial E}\right] {\rm d}E ,
+\qquad
+\Sigma_{\alpha\beta}(E) = \bar v^2_{\alpha\beta}(E)\rho(E)\tau(E),
+\]
+
+with
+
+\[
+\sigma = e^2 K^0,\qquad
+\mathbf{S} = \frac{1}{-eT} [K^0]^{-1} K^1,\qquad
+\kappa_e = \frac{1}{T}\left(K^2-K^1[K^0]^{-1}K^1\right).
+\]
+
+`tau.epic.f90` uses the same formulas with energy in eV (so the numerical
+factor from eV to V cancels) and includes the minus sign in the `sigS`
+accumulation required by the Seebeck convention of Eq. (14) of Deng et al.,
+*npj Comput. Mater.* **6**, 46 (2020).
+
+## 2. Prerequisites and directory conventions
+
+Set the executable paths and launcher for your machine, for example:
+
+```bash
+export QE_BIN="${QE_BIN:-/home/wug/QE-dm/bin}"
+export BOLTZ_BIN="${BOLTZ_BIN:-/path/to/boltztrap-1.2.5/src}"
+export SCRIPT_BIN="${SCRIPT_BIN:-/path/to/EPICSTAR/examples/script}"
+export MPIRUN="${MPIRUN:-mpirun}"
+export NP="${NP:-2}"
+export OMP_NUM_THREADS=1
+```
+
+The required binaries are:
+
+- `$QE_BIN/pw.x`
+- `$QE_BIN/ph.x`
+- `$QE_BIN/epic.x`
+- `$QE_BIN/tau.epic.x`
+- `$QE_BIN/frohlich.x` (polar materials only)
+- `$BOLTZ_BIN/BoltzTraP` (built with both EPIC patches)
+- `$SCRIPT_BIN/qe2boltz-epic.py`
+
+The QE8 overlay must be applied and built as described in
+[`../README_DMQE.md`](../README_DMQE.md). The QE8 `ph.x` guard allows
+`electron_phonon='epa'` with fixed occupations, which is required by the
+Si/SiGe workflow.
+
+Pseudopotentials should be norm-conserving or ultrasoft pseudopotentials
+supported by QE 8. For a VCA alloy, the virtual UPF must be generated before
+the SCF run and its valence electron count and band structure must be checked.
+For SOC, use fully relativistic pseudopotentials with
+`noncolin=.true., lspinorb=.true.`.
+
+## 3. Choosing grids and convergence settings
+
+A representative production plan for Si/SiGe is:
+
+- SCF/DFPT **q-grid**: start from the irreducible q mesh supported by your
+  practical DFPT cost (for example 4x4x4 to 11x11x11 depending on the
+  material and available time). EPIC STAR evaluates `epa.k` matrix elements
+  on the `ph.x` q grid; the q mesh must be converged for the Eliashberg
+  function.
+- SCF and phonon k-grid: use a converged electronic k grid for the initial
+  SCF/DFPT/EPA stages.
+- Dense **NSCF k-grid**: use a converged dense mesh (for production Si/SiGe,
+  e.g. 20x20x20-24x24x24 or finer) for the BoltzTraP transport distribution
+  and for the optional external `r2SCAN` eigenvalues.
+- Energy broadening in `epic.in`: the examples use an electronic Gaussian
+  width of 0.2 eV and a phonon width of 0.005 eV; converge these for the
+  target material.
+- The BoltzTraP energy grid step is fixed by the converter to
+  `deltae = 0.0002 Ry`. In eV this is
+
+  \[
+  \Delta E_{\rm BoltzTraP} = 0.0002 \times 13.6056919302
+  \approx 0.002721138386\ {\rm eV}.
+  \]
+
+  The `dE_v` and `dE_c` fields in `epic.in` must have the same magnitudes:
+  `dE_v = -0.0002*rytoev` and `dE_c = +0.0002*rytoev`. `tau.epic.x` checks
+  this explicitly and stops if the two grids disagree; it maps energies by
+  grid index and does not interpolate between different energy steps.
+
+Always perform convergence tests for the electronic k mesh, q mesh, empty
+bands, energy widths, and transport k mesh before reporting production
+mobilities.
+
+## 4. Step-by-step calculation
+
+### Step 1 - SCF
+
+Run a self-consistent `pw.x` calculation with fixed occupations for the
+polar/Frohlich path:
+
+```bash
+$MPIRUN -np $NP $QE_BIN/pw.x -in scf.in > scf.out 2> scf.err
+```
+
+Typical requirements:
+
+- `occupations='fixed'`
+- converged `ecutwfc` and `ecutrho`
+- converged k grid
+- `prefix` matching all later files
+- `verbosity='high'` for the later NSCF output conversion
+
+For a VCA alloy, use the VCA UPF and the same lattice/atomic structure in all
+steps. For SOC, set `noncolin=.true., lspinorb=.true.`.
+
+### Step 2 - DFPT and optional Frohlich vertex
+
+Run the DFPT `ph.x` calculation to obtain the phonon perturbation potential
+and dynamical matrices:
+
+```bash
+$MPIRUN -np $NP $QE_BIN/ph.x -in ph.in > ph.out 2> ph.err
+```
+
+For polar materials only, run `frohlich.x` with a small input namelist:
+
+```text
+&input fildyn='GaAs.dyn1', asr='crystal', lfroh=.true., nmesh=100/
+```
+
+```bash
+$QE_BIN/frohlich.x -in froh.in > froh.out 2> froh.err
+```
+
+This creates `prefix.dyn1.froh`. Si/SiGe is nonpolar; omit this step and leave
+the `.froh` filename blank in `tau.epic.x` input.
+
+### Step 3 - SCF with empty bands
+
+Re-run `pw.x` with the same k grid and a sufficient number of empty bands:
+
+```bash
+$MPIRUN -np $NP $QE_BIN/pw.x -in scf.elph.in > scf.elph.out 2> scf.elph.err
+```
+
+The number of bands must include all valence and conduction bands needed by
+the `epic.x` band-index ranges (`nbnd_min_v`, `nbnd_max_v`, `nbnd_min_c`,
+`nbnd_max_c`).
+
+### Step 4 - EPA electron-phonon matrix elements
+
+Run `ph.x` on the same q grid with
+
+```text
+electron_phonon = 'epa'
+trans = .false.
+```
+
+```bash
+$MPIRUN -np $NP $QE_BIN/ph.x -in ph.elph.in > ph.elph.out 2> ph.elph.err
+```
+
+The output file is `prefix.epa.k`. In the dm-qe QE8 build, the EPA stage uses
+the GPU/OpenACC DFPT kernels when available; the log contains
+`GPU acceleration is ACTIVE`.
+
+### Step 5 - Dense NSCF
+
+Run a dense `pw.x` NSCF calculation, preferably with `calculation='nscf'` and
+`verbosity='high'`:
+
+```bash
+$MPIRUN -np $NP $QE_BIN/pw.x -in nscf.in > nscf.out 2> nscf.err
+```
+
+NSCF/SCF requirements for the conversion:
+
+- QE prints the Fermi energy or HOMO/LUMO record. A `calculation='nscf'`
+  output with `verbosity='high'` is the supported format.
+- `verbosity='high'` prints band eigenvalues, crystal-coordinate k points,
+  and symmetry operations.
+- If using symmetry, the converter parses the QE symmetry operations and
+  expands the irreducible k list over the crystal point group and its
+  time-reversed images (important for non-centrosymmetric crystals such as
+  GaAs).
+- For a magnetically ordered calculation, pass `--no-time-reversal` to the
+  converter because E(k) and E(-k) need not be equal.
+
+### Step 6 - Convert the NSCF output
+
+```bash
+python qe2boltz-epic.py prefix nscf.out --epa-eig
+```
+
+Optional arguments:
+
+```text
+python qe2boltz-epic.py PREFIX nscf.out [nbnd_exclude] \
+    [--epa-eig] [--epa-eig-file FILE] [--soc] \
+    [--no-time-reversal] [--boltz-dir DIR]
+```
+
+The converter writes:
+
+- `PREFIX-boltz/BoltzTraP.def`
+- `PREFIX-boltz/PREFIX.intrans`
+- `PREFIX-boltz/PREFIX.energy` (or `.energyso` for spinor/LSDA data)
+- `PREFIX-boltz/PREFIX.struct`
+- optionally `PREFIX.epa.eig` (with `--epa-eig`)
+
+Key details:
+
+- Energies printed by QE in eV are written to the BoltzTraP energy file in
+  Ry. `--epa-eig` writes the external eigenvalue file in eV because `epic.x`
+  divides the values by `rytoev` internally.
+- `nbnd_exclude` removes the lowest bands from the BoltzTraP input. The
+  external `.epa.eig` file always contains all `nbnd` bands so the band
+  indices in `epic.in` continue to match `prefix.epa.k`.
+- `--epa-eig` uses the QE output symmetry operations to expand the
+  irreducible NSCF k list to its full star and time-reversed images. This is
+  required because `prefix.epa.k` contains k and k+q points in the shifted
+  `ph.x` grid. For a `nosym`/`noinv` full k grid the star is the identity.
+- Collinear LSDA external eigenvalues are not implemented (two spin
+  channels are not represented by the single `.epa.eig` format); use scalar
+  or SOC/noncollinear runs for the external-eigenvalue workflow.
+
+### Step 7 - Run patched BoltzTraP
+
+```bash
+cd PREFIX-boltz
+$BOLTZ_BIN/BoltzTraP BoltzTraP.def
+```
+
+This creates `PREFIX.transdos`, `PREFIX.sigxx`, `PREFIX.curv`, and related
+files. Link or copy the needed files into the directory where `epic.x` and
+`tau.epic.x` will run:
+
+```bash
+ln -sf PREFIX-boltz/PREFIX.curv     ./PREFIX.curv
+ln -sf PREFIX-boltz/PREFIX.sigxx    ./PREFIX.sigxx
+ln -sf PREFIX-boltz/PREFIX.transdos ./PREFIX.transdos
+ln -sf /path/to/phonon/PREFIX.epa.k ./PREFIX.epa.k
+```
+
+### Step 8 - Run `epic.x`
+
+Minimal input:
+
+```text
+prefix.epa.k
+prefix
+epic
+6.2586 -0.0027211383860484776 200 1 4
+6.6992  0.0027211383860484776 200 5 8
+0.2 0.005
+```
+
+The seventh line is optional. Leave it blank (or omit it) to use the
+eigenvalues stored in `prefix.epa.k`. To override them with dense NSCF
+eigenvalues, put the external file name on the seventh line:
+
+```text
+prefix.epa.eig
+```
+
+Then run:
+
+```bash
+$QE_BIN/epic.x < epic.in > epic.out 2> epic.err
+```
+
+`epic.x` writes:
+
+- `prefix.epic.g2` - generalized Eliashberg function
+- `prefix.epic.invq2` - long-range `1/q^2` correction table
+- `prefix.epic.F` - phonon-broadening helper table
+
+The `dE_v`/`dE_c` signs must be negative for valence and positive for
+conduction, and their magnitudes must equal the BoltzTraP energy step
+`0.0002*rytoev` in eV. Band-index fields refer to the bands in `prefix.epa.k`.
+
+### Step 9 - Run `tau.epic.x`
+
+Example input for an intrinsic Si calculation:
+
+```text
+Si
+2
+300
+6.5 6.51
+2
+eph
+39.14770475
+
+0.0 14.323856554
+```
+
+Several things in this input changed or are easy to overlook:
+
+- Line 2 is the spin degeneracy `gs`: use `2` for scalar calculations, `1`
+  for LSDA or noncollinear/SOC spinor calculations.
+- Line 5 is `nmu [n_carrier]`. If only `nmu` is supplied, the code scans
+  chemical potentials between line 4's limits. If a second number is
+  supplied, it is a fixed **signed** carrier density in m^-3 (positive
+  n-type, negative p-type); line 5 then forces `nmu=1`.
+- Line 6 is `crta`, `eph`, `tf-eph`, or `imp`.
+- Line 8 is the `.froh` filename for polar materials or a blank line.
+- Line 9 (`n_imp eps_r`) is required for `tf-eph` and `imp`; use
+  `n_imp=0` for charge-neutral impurity density. When a `.froh` file is
+  supplied, `eps_r=0` may be used as a placeholder and the dielectric
+  constant from the `.froh` file is used after it is read.
+- In CRTA mode no scattering-rate arrays exist, so `tau.dat` and
+  `invtau.dat` are not emitted. The `.epic.g2` header is still read for the
+  VBM/CBM band edges.
+
+Run:
+
+```bash
+$QE_BIN/tau.epic.x < tau.in > tau.out 2> tau.err
+```
+
+## 5. VCA, r2SCAN, and SOC
+
+### VCA
+
+1. Generate the virtual pseudopotential with `virtual_v2.x` using two
+   pseudopotentials with compatible core/valence/projector structure.
+2. Validate the virtual UPF: electron count, valence configurations, band
+   structure, and lattice constant must be sensible for the target alloy.
+3. Use the same VCA pseudopotential for SCF, DFPT, EPA, and NSCF. The
+   converter writes the QE `number of electrons` as a real-valued BoltzTraP
+   `nval`; fractional electron counts are supported by BoltzTraP's
+   `bandana`/transport logic.
+4. For a VCA with a different valence electron count than a pure endpoint,
+   keep the same `nbnd`/band-index conventions across all stages.
+
+### r2SCAN
+
+QE 8 `ph.x` does not implement meta-GGA phonon derivatives and stops for
+r2SCAN/hybrid functionals. The supported workflow in this repository is the
+mixed-functional workflow:
+
+1. Run PBE SCF/DFPT/EPA (or another functional supported by `ph.x`) to
+   produce `prefix.epa.k`.
+2. Run the dense NSCF with `input_dft='r2SCAN'` (with Libxc enabled in
+   dm-qe).
+3. Convert the r2SCAN NSCF output with `--epa-eig`.
+4. Add the external eigenvalue filename as line 7 of the `epic.x` input.
+
+The resulting Eliashberg functions combine PBE electron-phonon matrix
+elements with r2SCAN band energies. Label the result as a mixed-functional
+result, not as a pure r2SCAN DFPT calculation. A pure r2SCAN phonon
+calculation requires implementing meta-GGA DFPT in QE itself.
+
+### SOC
+
+1. Use fully relativistic pseudopotentials.
+2. Set `noncolin=.true., lspinorb=.true.` in the QE inputs.
+3. `qe2boltz-epic.py` detects `with spin-orbit` output, writes
+   `prefix.energyso`, and writes spinor band energies in `--epa-eig`.
+   `--soc` can force spinor handling if a custom output lacks the marker.
+4. Set `gs=1` in `tau.epic.x` input.
+5. For non-magnetic SOC, time-reversed star expansion is valid; for magnetic
+   SOC runs use `--no-time-reversal` and verify the k-point matching against
+   the actual `epa.k` file.
+
+## 6. Output files and conventions
+
+`epic.x` outputs:
+
+- `prefix.epic.g2`: header (`nwin, nmodes`), valence/conduction energy-window
+  headers, branch-averaged phonon frequencies in cm^-1, then
+  `gavg(nu, kk, jj, ii)` records.
+- `prefix.epic.invq2`: long-range `1/q^2` table in the same layout.
+- `prefix.epic.F`: phonon-broadening helper table.
+
+`tau.epic.x` outputs (including electron-only `e.` and hole-only `h.` files):
+
+- `prefix.ncarrier.dat`: `mu`, positive electron concentration `n_e`, and
+  positive hole concentration `n_h` (all in m^-3).
+- `prefix.tau.dat` and `prefix.invtau.dat` (SMRTA modes only): scattering
+  lifetime and mode-resolved rates.
+- `prefix.invtau_imp.dat` (`imp` mode only): impurity scattering rates.
+- `prefix.TFlength.dat` (`tf-eph`/`imp`): Thomas-Fermi and Debye screening
+  lengths.
+- `prefix.sigma.dat`, `prefix.Seebeck.dat`, `prefix.PF.dat`,
+  `prefix.mobility.dat`, `prefix.kappa.dat` and corresponding `e.`/`h.`
+  files.
+
+Conventions implemented in the current port:
+
+- `n_e` and `n_h` are both positive carrier concentrations in m^-3.
+- `ntot = n_e + n_h` is the total carrier concentration used by the combined
+  mobility and Debye length.
+- Combined mobility is the conductivity divided by `e*(n_e+n_h)`; electron
+  and hole mobilities are the separate positive quantities
+  `sigma_e/(e n_e)` and `sigma_h/(e n_h)`.
+- Seebeck coefficients follow paper Eq. (14): n-type electron contributions
+  are negative and p-type hole contributions are positive.
+- Tensor columns are written in the header order `xx, xy, xz, yy, yz, zz`.
+  The output loops use the upper-triangle indices, which matters for the
+  generally non-symmetric Seebeck matrix.
+- `m_eff.dat` reports the effective mass in electron-mass units; indefinite
+  curvature is assigned zero rather than producing NaN/Inf.
+
+## 7. GPU / parallelism and performance
+
+### QE stages
+
+`pw.x` and `ph.x` use the dm-qe CUDA/OpenACC build. For a production run on
+multiple GPUs, launch one MPI rank per GPU with the appropriate
+`CUDA_VISIBLE_DEVICES` mapping and `--bind-to`/thread settings. Confirm the
+log contains `GPU acceleration is ACTIVE`; the active production job on this
+machine uses this path.
+
+### `epic.x`
+
+The two independent table builds (electronic Gaussian table and
+`el_ph_abs`) have OpenACC regions when compiled with `-acc`. The dominant
+scattering reduction remains on the host because it calls
+`symdyn_munu_new` per energy pair. On a small Si smoke grid, the CPU
+reference took about 0.9 s while the OpenACC binary took about 1.8 s
+(including accelerator setup), with a maximum numerical difference of
+`2e-14`; the offload is intended for larger table builds, and should be
+profiled for the actual k/q/band sizes. The current dominant cost scales as
+
+\[
+O(N_q N_E N_\omega N_k^{irr} N_{\rm bnd}^2 N_{\rm ph}^2)
+\]
+
+and is discussed in [`AUDIT.md`](AUDIT.md). Avoid assuming GPU speedup for
+`epic.x` without measuring the target grid.
+
+### `tau.epic.x`
+
+`tau.epic.x` is lightweight serial post-processing (sub-second to a few
+seconds on the benchmark grids). It is not MPI/GPU parallelized. For large
+production scans, the dominant memory cost and performance notes are listed
+in [`AUDIT.md`](AUDIT.md): avoidable `tdf` storage, `gavg_lr` duplication,
+and per-mu allocations can be reduced in a future version.
+
+## 8. Validation checklist
+
+Before trusting a production mobility:
+
+1. Check SCF/DFPT/EPA logs for convergence and the expected number of k/q
+   points and bands.
+2. Verify `prefix.epa.k` exists and is non-empty, and that the number of q
+   points matches the intended q mesh.
+3. Verify `nscf.out` has the Fermi/HOMO-LUMO record and `verbosity='high'`.
+4. Check `prefix.struct` symmetry operators and k-point count; compare with a
+   known reference for the same structure.
+5. Confirm `dE_v = -0.0002*rytoev` and `dE_c = +0.0002*rytoev` (matching the
+   BoltzTraP grid) in `epic.in`.
+6. Check `tau.epic.x` outputs for positive `n_e`, `n_h`, positive electron
+   and hole mobilities, finite values, and consistent `PF`/`kappa`.
+7. Run a convergence sequence in k/q mesh, empty bands, and Gaussian
+   broadening; compare against available experimental/theoretical data.
+8. Keep mixed-functional (PBE DFPT + r2SCAN bands), VCA, and SOC labels
+   explicit in the reported results.
+
+For the upstream benchmark files and the differences expected after the
+audit fixes, see [`AUDIT.md`](AUDIT.md).

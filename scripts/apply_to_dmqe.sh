@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 # Apply the QE 8 / dm-qe port overlay to a dm_qe checkout.
+#
+# The script:
+#   1. copies epic.f90, frohlich.f90, and tau.epic.f90 into $QE_DIR/PHonon/PH;
+#   2. applies Makefile, phq_readin, and CUDA-dependency patches idempotently
+#      (a patch that is already present is detected with a reverse dry-run);
+#   3. prints the make command for the new binaries.
+#
+# It does not run configure, make depend, or make install.  After applying,
+# follow the environment/build steps in README_DMQE.md.  The argument is the
+# path to the dm_qe source tree (for example /home/wug/Downloads/dm_qe).
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then

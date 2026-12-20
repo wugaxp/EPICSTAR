@@ -1,13 +1,28 @@
 #!/usr/bin/env python3
-"""Convert a Quantum ESPRESSO pw.x output to BoltzTraP/EPIC STAR inputs.
+"""Convert a Quantum ESPRESSO ``pw.x`` output to BoltzTraP/EPIC STAR inputs.
 
-Supports QE 6.x/7.x/8.x scalar-relativistic, LSDA, and noncollinear/SOC output.
-The optional --epa-eig flag writes an external eigenvalue file consumed by
-epic.x (crystal coordinates, energies in eV) for mixed-functional workflows
-such as PBE DFPT electron-phonon data plus r2SCAN bands.
+The converter is the bridge between a dense QE NSCF run and EPIC STAR:
+
+* it parses QE 6.x/7.x/8.x scalar-relativistic, LSDA, noncollinear and
+  spin-orbit outputs;
+* it writes ``BoltzTraP.def``, ``<prefix>.intrans``, ``<prefix>.energy``
+  (or ``<prefix>.energyso`` for spinor/LSDA data), and ``<prefix>.struct``
+  inside the BoltzTraP working directory;
+* with ``--epa-eig`` it also writes ``<prefix>.epa.eig``, a simple text file
+  consumed by the optional 7th input line of ``epic.x``.  This file is used
+  for mixed-functional workflows (for example PBE DFPT electron-phonon
+  matrix elements combined with r2SCAN NSCF eigenvalues).
+
+Required QE output: a ``pw.x`` NSCF run (``calculation='nscf'``) with
+``verbosity='high'`` so that the band eigenvalues, crystal-coordinate k
+points, symmetry operations, and Fermi/HOMO-LUMO record are printed.
+``calculation='bands'`` outputs can contain ``band energies (ev)`` blocks but
+normally omit the Fermi/HOMO-LUMO record; the converter rejects them instead
+of inventing a Fermi level.  Energies printed by QE in eV are converted to Ry
+for BoltzTraP; ``--epa-eig`` writes energies back in eV because ``epic.x``
+divides them by ``rytoev`` internally.
 """
 import argparse
-import os
 import re
 import sys
 from pathlib import Path
@@ -18,7 +33,69 @@ rydberg = 13.605691930242389083319508233427
 NUM_RE = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+)(?:[EeDd][-+]?\d+)?|[-+]?\d+(?:[EeDd][-+]?\d+)?")
 
 
+def _parse_symmetry_ops(lines, nsym):
+    """Return QE crystallographic symmetry matrices in BoltzTraP order.
+
+    QE prints each operation as three rows beginning with ``cryst. s(i) =``.
+    In QE 8 a row may continue with a fractional-translation column
+    ``f = ( 0.2500000 )``; that column must not be parsed as part of the
+    integer rotation matrix.  We therefore match the first parenthesized
+    group containing exactly three signed integers on each row and transpose
+    the row-major QE matrix because BoltzTraP stores the columns contiguously.
+    """
+    idxsym = []
+    for i, line in enumerate(lines):
+        if re.search(r"cryst\.\s*s\s*\(\s*\d+\s*\)\s*=", line):
+            idxsym.append(i)
+    if len(idxsym) < nsym:
+        raise ValueError(
+            f"Found {len(idxsym)} crystallographic symmetry entries, expected {nsym}; "
+            "use verbosity='high' and check the QE output"
+        )
+
+    int_triplet = re.compile(r"\(\s*([-+]?\d+)\s+([-+]?\d+)\s+([-+]?\d+)\s*\)")
+    rot = []
+    for ir in range(nsym):
+        rows = []
+        for k in range(3):
+            line = lines[idxsym[ir] + k]
+            m = int_triplet.search(line)
+            if not m:
+                raise ValueError(
+                    f"Could not parse crystallographic symmetry row {ir + 1}.{k + 1}: {line!r}"
+                )
+            row = [int(m.group(1)), int(m.group(2)), int(m.group(3))]
+            rows.append(row)
+        # Validate that this is a reciprocal-lattice automorphism (integer
+        # determinant +-1) without assuming entries are limited to +-1 in
+        # non-orthogonal crystal bases.
+        det = (
+            rows[0][0] * (rows[1][1] * rows[2][2] - rows[1][2] * rows[2][1])
+            - rows[0][1] * (rows[1][0] * rows[2][2] - rows[1][2] * rows[2][0])
+            + rows[0][2] * (rows[1][0] * rows[2][1] - rows[1][1] * rows[2][0])
+        )
+        if abs(det) != 1:
+            raise ValueError(
+                f"Crystallographic symmetry {ir + 1} is not unimodular (det={det}): {rows}"
+            )
+        # BoltzTraP expects the transpose of the QE row-major rotation.
+        rot.append([
+            rows[0][0], rows[1][0], rows[2][0],
+            rows[0][1], rows[1][1], rows[2][1],
+            rows[0][2], rows[1][2], rows[2][2],
+        ])
+    return rot
+
+
 def parse_qe_output(fname_pw: Path):
+    """Parse the fields needed from a QE ``pw.x`` output.
+
+    Returns a dictionary with:
+    ``alat``, ``avec`` (Bohr), ``nsym``, ``rot`` (BoltzTraP-ordered 3x3
+    symmetry rotations), ``efermi`` (Ry), ``nelec``, ``nkpt``, ``nbnd``,
+    ``kpoint`` (crystal coordinates), ``energy`` (Ry, one list per k block),
+    ``spin`` (collinear LSDA), ``soc`` and ``noncolin`` flags.
+    """
     lines = fname_pw.read_text(errors="replace").splitlines()
     alat = None
     avec = []
@@ -43,7 +120,8 @@ def parse_qe_output(fname_pw: Path):
         elif re.search(r"\ba\(\s*[123]\s*\)\s*=", line):
             m = re.search(r"=\s*\((.*?)\)", line)
             if m:
-                vals = [float(x.replace("D", "E").replace("d", "e")) for x in m.group(1).split()]
+                vals = [float(x.replace("D", "E").replace("d", "e"))
+                        for x in m.group(1).split()]
                 if len(vals) == 3:
                     avec.append([vals[0] * alat, vals[1] * alat, vals[2] * alat])
         elif "Sym.Ops." in line or "Sym. Ops." in line:
@@ -57,21 +135,37 @@ def parse_qe_output(fname_pw: Path):
         elif "the spin up/dw Fermi energies are" in line:
             vals = NUM_RE.findall(line)
             if len(vals) >= 2:
-                efermi_scf = (float(vals[-2].replace("D", "E").replace("d", "e")) +
-                              float(vals[-1].replace("D", "E").replace("d", "e"))) / (2.0 * rydberg)
+                efermi_scf = (
+                    float(vals[-2].replace("D", "E").replace("d", "e"))
+                    + float(vals[-1].replace("D", "E").replace("d", "e"))
+                ) / (2.0 * rydberg)
         elif "highest occupied, lowest unoccupied level" in line:
             vals = NUM_RE.findall(line)
             if len(vals) >= 2:
-                efermi_scf = (float(vals[-2].replace("D", "E").replace("d", "e")) +
-                              float(vals[-1].replace("D", "E").replace("d", "e"))) / (2.0 * rydberg)
+                efermi_scf = (
+                    float(vals[-2].replace("D", "E").replace("d", "e"))
+                    + float(vals[-1].replace("D", "E").replace("d", "e"))
+                ) / (2.0 * rydberg)
         elif "highest occupied level" in line:
             vals = NUM_RE.findall(line)
             if vals:
                 efermi_scf = float(vals[-1].replace("D", "E").replace("d", "e")) / rydberg
         elif "number of electrons" in line:
-            vals = NUM_RE.findall(line)
-            if vals:
-                nelec = float(vals[-1].replace("D", "E").replace("d", "e"))
+            # LSDA QE 8 can print:
+            #   number of electrons = 8.00 (up: 4.00, down: 4.00)
+            # The final number is the down-spin count, not the total.  Take
+            # the first value after '=' (total) and only fall back to the
+            # last token for older/simple formats.
+            m = re.search(
+                r"number of electrons\s*=\s*([-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[EeDd][-+]?\d+)?)",
+                line,
+            )
+            if m:
+                nelec = float(m.group(1).replace("D", "E").replace("d", "e"))
+            else:
+                vals = NUM_RE.findall(line)
+                if vals:
+                    nelec = float(vals[-1].replace("D", "E").replace("d", "e"))
         elif "number of k points=" in line:
             vals = re.findall(r"number of k points\s*=\s*(\d+)", line)
             if vals:
@@ -81,6 +175,8 @@ def parse_qe_output(fname_pw: Path):
             if vals:
                 nbnd = int(vals[0])
         elif "cryst. coord." in line and "positions" not in line:
+            # QE prints k points in crystal coordinates for NSCF runs.  Read
+            # all consecutive k(...) lines and leave i on the last one.
             j = i + 1
             while j < len(lines):
                 m = re.search(r"k\(\s*\d+\s*\)\s*=\s*\((.*?)\)", lines[j])
@@ -89,12 +185,16 @@ def parse_qe_output(fname_pw: Path):
                         break
                     j += 1
                     continue
-                vals = [float(x.replace("D", "E").replace("d", "e")) for x in NUM_RE.findall(m.group(1))]
+                vals = [float(x.replace("D", "E").replace("d", "e"))
+                        for x in NUM_RE.findall(m.group(1))]
                 if len(vals) >= 3:
                     kpoint.append(vals[:3])
                 j += 1
             i = j - 1
-        elif "bands (ev)" in line and "k =" in line:
+        elif ("bands (ev)" in line or "band energies (ev)" in line) and "k =" in line:
+            # QE prints 'bands (ev):' after an scf/nscf run and
+            # 'band energies (ev):' for some bands calculations.  Both have
+            # the same body: one or more continuation lines of eigenvalues.
             if nbnd is None:
                 raise ValueError("number of Kohn-Sham states not found before band block")
             vals = []
@@ -104,17 +204,21 @@ def parse_qe_output(fname_pw: Path):
                 if not s:
                     j += 1
                     continue
-                if "occupation numbers" in s.lower() or ("k =" in s and "bands (ev)" in s):
+                if ("occupation numbers" in s.lower()
+                        or ("k =" in s and ("bands (ev)" in s or "band energies (ev)" in s))):
                     break
                 try:
-                    nums = [float(x.replace("D", "E").replace("d", "e")) for x in s.split()]
+                    nums = [float(x.replace("D", "E").replace("d", "e"))
+                            for x in s.split()]
                 except ValueError:
                     j += 1
                     continue
                 vals.extend(nums)
                 j += 1
             if len(vals) < nbnd:
-                raise ValueError(f"expected {nbnd} bands at output line {i + 1}, got {len(vals)}")
+                raise ValueError(
+                    f"expected {nbnd} bands at output line {i + 1}, got {len(vals)}"
+                )
             band_blocks.append(vals[:nbnd])
             i = j - 1
         elif "------ SPIN" in line:
@@ -122,7 +226,7 @@ def parse_qe_output(fname_pw: Path):
         elif "with spin-orbit" in line:
             soc = True
             noncolin = True
-        elif "Noncollinear calculation" in line or "Non magnetic calculation" in line:
+        elif "Noncollinear calculation" in line:
             noncolin = True
         i += 1
 
@@ -131,82 +235,128 @@ def parse_qe_output(fname_pw: Path):
     if nelec is None or nkpt is None or nbnd is None:
         raise ValueError("Could not parse number of electrons / k points / Kohn-Sham states")
     if len(kpoint) != nkpt:
-        raise ValueError(f"Parsed {len(kpoint)} k points, expected {nkpt}; use verbosity='high'")
+        raise ValueError(
+            f"Parsed {len(kpoint)} k points, expected {nkpt}; use verbosity='high'"
+        )
     expected_blocks = nkpt * 2 if (spin and not soc) else nkpt
     if len(band_blocks) < expected_blocks:
-        raise ValueError(f"Parsed {len(band_blocks)} band blocks, expected {expected_blocks}; "
-                         "use verbosity='high' and check the QE output")
+        raise ValueError(
+            f"Parsed {len(band_blocks)} band blocks, expected {expected_blocks}; "
+            "use verbosity='high' and check the QE output"
+        )
     if efermi_scf is None:
-        raise ValueError("Could not parse HOMO/LUMO or Fermi level from QE output")
+        raise ValueError(
+            "Could not parse HOMO/LUMO or Fermi level from QE output; "
+            "use a calculation='nscf' output with verbosity='high'"
+        )
+
+    rot = _parse_symmetry_ops(lines, nsym)
     return {
-        "alat": alat, "avec": avec, "nsym": nsym, "efermi": efermi_scf,
-        "nelec": nelec, "nkpt": nkpt, "nbnd": nbnd, "kpoint": kpoint,
+        "alat": alat,
+        "avec": avec,
+        "nsym": nsym,
+        "rot": rot,
+        "efermi": efermi_scf,
+        "nelec": nelec,
+        "nkpt": nkpt,
+        "nbnd": nbnd,
+        "kpoint": kpoint,
         "energy": [[e / rydberg for e in block] for block in band_blocks],
-        "spin": spin, "soc": soc, "noncolin": noncolin,
+        "spin": spin,
+        "soc": soc,
+        "noncolin": noncolin,
     }
 
 
-def write_epa_eig(path: Path, data, nbnd_exclude: int):
+def write_epa_eig(path: Path, data, nbnd_exclude: int = 0, include_time_reversal: bool = True):
+    """Write the optional external eigenvalue file for ``epic.x``.
+
+    The file format is::
+
+        nk nbnd
+        kx ky kz e1 e2 ... enbnd
+
+    with k in crystal coordinates and energies in eV.  All ``nbnd`` bands are
+    written even when ``nbnd_exclude > 0``: ``epic.x`` indexes bands exactly as
+    in ``prefix.epa.k``, so removing low bands here would shift valence or
+    conduction band indices (and make ``nbnd_ext < nbnd``).  ``nbnd_exclude``
+    only affects the BoltzTraP input generated by :func:`write_boltz_inputs`.
+
+    QE reduces the NSCF k-point list by crystal symmetry/time reversal when
+    symmetry is enabled, whereas ``prefix.epa.k`` contains k and k+q points
+    in the shifted ph.x grid.  We therefore expand each NSCF eigenvalue over
+    the full point-group star (and, by default, its time-reversed images)
+    using the crystal rotations parsed from the same QE output before writing
+    the file.  This keeps the external-eigenvalue workflow valid with
+    symmetry enabled for non-magnetic systems.  For a ``nosym`` full grid the
+    star is the identity and nothing is duplicated.  In a magnetically
+    ordered calculation use ``--no-time-reversal`` because E(k) and E(-k) need
+    not be equal.
+    """
     if data["spin"] and not data["soc"]:
-        raise ValueError("--epa-eig is not implemented for collinear LSDA (two spin channels)")
+        raise ValueError(
+            "--epa-eig is not implemented for collinear LSDA (two spin channels)"
+        )
     nbnd = data["nbnd"]
-    if nbnd_exclude:
-        start = nbnd_exclude
-    else:
-        start = 0
-    nb = nbnd - start
+    # data['rot'] stores the transposed QE crystal rotations for BoltzTraP.
+    # Transpose back to obtain the raw QE row-major S; in crystal coordinates
+    # the reciprocal-space mapping observed from QE is k' = S @ k.
+    sym_ops = [np.asarray(r, dtype=int).reshape(3, 3).T for r in data["rot"]]
+    seen = set()
+    records = []
+    for ik in range(data["nkpt"]):
+        k0 = np.asarray(data["kpoint"][ik], dtype=float)
+        e = [data["energy"][ik][ib] * rydberg for ib in range(nbnd)]
+        for sym in sym_ops:
+            # QE k-grid reduction uses time reversal (k -> -k) in addition
+            # to the spatial crystal rotations; this matters for
+            # non-centrosymmetric cells.  The two signs coincide for
+            # centrosymmetric SiGe but not for e.g. GaAs.
+            for sign in ((1.0, -1.0) if include_time_reversal else (1.0,)):
+                k = sign * (sym @ k0)
+                k = k - np.floor(k + 0.5)  # wrap to [-1/2, 1/2)
+                # The rounding key only removes exact symmetry duplicates;
+                # points on opposite rounding bins are still written and
+                # harmless.
+                key = tuple(np.round(k * 1.0e6).astype(int))
+                if key in seen:
+                    continue
+                seen.add(key)
+                records.append((k, e))
     with path.open("w") as f:
-        f.write(f"{data['nkpt']} {nb}\n")
-        for ik in range(data["nkpt"]):
-            k = data["kpoint"][ik]
-            e = [data["energy"][ik][ib] * rydberg for ib in range(start, nbnd)]
-            f.write(" ".join(f"{x:.12f}" for x in k) + " " +
-                    " ".join(f"{x:.12f}" for x in e) + "\n")
-    print(f"Wrote external EPIC STAR eigenvalues: {path} ({data['nkpt']} k points x {nb} bands, eV)")
+        f.write(f"{len(records)} {nbnd}\n")
+        for k, e in records:
+            f.write(
+                " ".join(f"{x:.12f}" for x in k)
+                + " "
+                + " ".join(f"{x:.12f}" for x in e)
+                + "\n"
+            )
+    print(
+        f"Wrote external EPIC STAR eigenvalues: {path} "
+        f"({len(records)} symmetry-expanded k points x {nbnd} bands, eV)"
+    )
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Convert Quantum ESPRESSO pw.x output to BoltzTraP/EPIC STAR inputs")
-    parser.add_argument("prefix", help="system prefix")
-    parser.add_argument("nscf_out", type=Path, help="QE pw.x output file")
-    parser.add_argument("nbnd_exclude", nargs="?", type=int, default=0,
-                        help="number of lowest bands to exclude (default: 0)")
-    parser.add_argument("--epa-eig", action="store_true",
-                        help="write prefix.epa.eig for epic.x external eigenvalues")
-    parser.add_argument("--epa-eig-file", type=Path, default=None,
-                        help="output path for --epa-eig (default: prefix.epa.eig)")
-    parser.add_argument("--soc", action="store_true",
-                        help="force spin-orbit/spinor energy treatment (.energyso)")
-    parser.add_argument("--boltz-dir", type=Path, default=None,
-                        help="BoltzTraP input directory (default: ./<prefix>-boltz)")
-    args = parser.parse_args(argv)
+def write_boltz_inputs(boltz_dir: Path, prefix: str, data, nbnd_exclude: int):
+    """Write BoltzTraP input files from parsed QE data.
 
-    data = parse_qe_output(args.nscf_out)
-    if args.soc:
-        data["soc"] = True
-        data["noncolin"] = True
-    prefix = args.prefix
-    nbnd_exclude = args.nbnd_exclude
-    if nbnd_exclude < 0 or nbnd_exclude >= data["nbnd"]:
-        raise ValueError("nbnd_exclude must be in [0, nbnd-1]")
-
+    ``nbnd_exclude`` removes the lowest bands from the BoltzTraP eigenvalue
+    and transport input (for example deep semicore bands).  For spinor/SOC
+    data each band holds one electron; for scalar/LSDA data each band holds
+    two electrons.  The Fermi level is stored in Ry as expected by
+    BoltzTraP; the energy file stores eigenvalues in Ry.
+    """
+    nkpt = data["nkpt"]
+    nbnd = data["nbnd"]
     spin = bool(data["spin"] and not data["soc"] and not data["noncolin"])
     spinor = bool(data["soc"] or data["noncolin"])
-    soc = bool(data["soc"])
     if spinor:
         nelec = data["nelec"] - nbnd_exclude
     else:
         nelec = data["nelec"] - 2 * nbnd_exclude
+    fname_energy = prefix + (".energyso" if (spin or spinor) else ".energy")
 
-    if args.epa_eig:
-        eig_path = args.epa_eig_file or Path(prefix + ".epa.eig")
-        write_epa_eig(eig_path, data, nbnd_exclude)
-
-    cwd = Path.cwd()
-    boltz_dir = args.boltz_dir or (cwd / (prefix + "-boltz"))
-    boltz_dir.mkdir(parents=True, exist_ok=True)
-    fname_energy = prefix + (".energyso" if (spinor or spin) else ".energy")
     deltae = 0.0002
     ecut = 0.2
     lpfac = 5
@@ -216,29 +366,6 @@ def main(argv=None):
     ecut2 = -1.0
     dosmethod = "TETRA"
 
-    rot = []
-    # QE prints each symmetry as three rows beginning with "cryst. s(i) =".
-    lines = args.nscf_out.read_text(errors="replace").splitlines()
-    idxsym = []
-    for i, line in enumerate(lines):
-        if "cryst." in line and "s(" in line and "=" in line:
-            idxsym.append(i)
-    if len(idxsym) < data["nsym"]:
-        raise ValueError(f"Found {len(idxsym)} symmetry entries, expected {data['nsym']}")
-    for ir in range(data["nsym"]):
-        rows = []
-        for k in range(3):
-            vals = re.findall(r"[-+]?\d+", lines[idxsym[ir] + k])
-            # The row begins with "s( i ) = ("; take the final three integers.
-            if len(vals) < 3:
-                raise ValueError("Could not parse crystallographic symmetry row")
-            rows.append([int(vals[-3]), int(vals[-2]), int(vals[-1])])
-        # BoltzTraP expects the transpose of the QE row-major rotation matrix.
-        rot.append([rows[0][0], rows[1][0], rows[2][0],
-                    rows[0][1], rows[1][1], rows[2][1],
-                    rows[0][2], rows[1][2], rows[2][2]])
-
-    # Write BoltzTraP input files.
     def_text = (
         f"5, '{prefix}.intrans',      'old',    'formatted',0\n"
         f"6,'{prefix}.outputtrans',      'unknown',    'formatted',0\n"
@@ -268,34 +395,112 @@ def main(argv=None):
     )
     (boltz_dir / (prefix + ".intrans")).write_text(intrans)
 
+    # Stream the eigenvalue file instead of growing a giant string in memory.
     energy = data["energy"]
-    nkpt = data["nkpt"]
-    nbnd = data["nbnd"]
-    f_energy = f"{prefix}\n{nkpt}\n"
-    if spin:
-        for ik in range(nkpt):
-            k = data["kpoint"][ik]
-            f_energy += f"{k[0]} {k[1]} {k[2]} {nbnd * 2 - nbnd_exclude * 2}\n"
-            sorted_energy = np.sort(np.array(energy[ik] + energy[ik + nkpt], dtype=float))
-            for ib in range(nbnd_exclude * 2, nbnd * 2):
-                f_energy += f"{sorted_energy[ib]}\n"
-    else:
-        for ik in range(nkpt):
-            k = data["kpoint"][ik]
-            f_energy += f"{k[0]} {k[1]} {k[2]} {nbnd - nbnd_exclude}\n"
-            for ib in range(nbnd_exclude, nbnd):
-                f_energy += f"{energy[ik][ib]}\n"
-    (boltz_dir / fname_energy).write_text(f_energy)
+    with (boltz_dir / fname_energy).open("w") as f_energy:
+        f_energy.write(f"{prefix}\n{nkpt}\n")
+        if spin:
+            for ik in range(nkpt):
+                k = data["kpoint"][ik]
+                f_energy.write(
+                    f"{k[0]} {k[1]} {k[2]} {nbnd * 2 - nbnd_exclude * 2}\n"
+                )
+                sorted_energy = np.sort(
+                    np.array(energy[ik] + energy[ik + nkpt], dtype=float)
+                )
+                for ib in range(nbnd_exclude * 2, nbnd * 2):
+                    f_energy.write(f"{sorted_energy[ib]}\n")
+        else:
+            for ik in range(nkpt):
+                k = data["kpoint"][ik]
+                f_energy.write(f"{k[0]} {k[1]} {k[2]} {nbnd - nbnd_exclude}\n")
+                for ib in range(nbnd_exclude, nbnd):
+                    f_energy.write(f"{energy[ik][ib]}\n")
 
     struct = prefix + "\n"
     for i in range(3):
         struct += f"{data['avec'][i][0]} {data['avec'][i][1]} {data['avec'][i][2]}\n"
-    struct += f"{len(rot)}\n"
-    for r in rot:
+    struct += f"{len(data['rot'])}\n"
+    for r in data["rot"]:
         struct += " ".join(str(x) for x in r) + "\n"
     (boltz_dir / (prefix + ".struct")).write_text(struct)
-    print(f"Wrote BoltzTraP inputs to {boltz_dir} "
-          f"(soc={soc}, noncolin={data['noncolin']}, lsda={spin}, nelec={nelec}, nk={nkpt}, nbnd={nbnd})")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Convert Quantum ESPRESSO pw.x output to BoltzTraP/EPIC STAR inputs"
+    )
+    parser.add_argument("prefix", help="system prefix")
+    parser.add_argument("nscf_out", type=Path, help="QE pw.x output file")
+    parser.add_argument(
+        "nbnd_exclude",
+        nargs="?",
+        type=int,
+        default=0,
+        help="number of lowest bands to exclude from BoltzTraP input (default: 0)",
+    )
+    parser.add_argument(
+        "--epa-eig",
+        action="store_true",
+        help="write prefix.epa.eig for the optional epic.x external-eigenvalue line",
+    )
+    parser.add_argument(
+        "--epa-eig-file",
+        type=Path,
+        default=None,
+        help="output path for --epa-eig (default: prefix.epa.eig)",
+    )
+    parser.add_argument(
+        "--soc",
+        action="store_true",
+        help="force spin-orbit/spinor energy treatment (.energyso)",
+    )
+    parser.add_argument(
+        "--no-time-reversal",
+        action="store_true",
+        help="when expanding --epa-eig stars, omit k -> -k images (use for magnetic runs)",
+    )
+    parser.add_argument(
+        "--boltz-dir",
+        type=Path,
+        default=None,
+        help="BoltzTraP input directory (default: ./<prefix>-boltz)",
+    )
+    args = parser.parse_args(argv)
+
+    data = parse_qe_output(args.nscf_out)
+    if args.soc:
+        data["soc"] = True
+        data["noncolin"] = True
+    nbnd_exclude = args.nbnd_exclude
+    if nbnd_exclude < 0 or nbnd_exclude >= data["nbnd"]:
+        raise ValueError("nbnd_exclude must be in [0, nbnd-1]")
+
+    if args.epa_eig:
+        eig_path = args.epa_eig_file or Path(args.prefix + ".epa.eig")
+        write_epa_eig(
+            eig_path,
+            data,
+            nbnd_exclude,
+            include_time_reversal=not args.no_time_reversal,
+        )
+
+    cwd = Path.cwd()
+    boltz_dir = args.boltz_dir or (cwd / (args.prefix + "-boltz"))
+    boltz_dir.mkdir(parents=True, exist_ok=True)
+    write_boltz_inputs(boltz_dir, args.prefix, data, nbnd_exclude)
+
+    spin = bool(data["spin"] and not data["soc"] and not data["noncolin"])
+    spinor = bool(data["soc"] or data["noncolin"])
+    effective_nelec = (
+        data["nelec"] - nbnd_exclude if spinor
+        else data["nelec"] - 2 * nbnd_exclude
+    )
+    print(
+        f"Wrote BoltzTraP inputs to {boltz_dir} "
+        f"(soc={bool(data['soc'])}, noncolin={data['noncolin']}, lsda={spin}, "
+        f"nelec={effective_nelec}, nk={data['nkpt']}, nbnd={data['nbnd']})"
+    )
     return 0
 
 

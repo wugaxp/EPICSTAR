@@ -1,10 +1,53 @@
 !-----------------------------------------------------------------------
-!      EPIC STAR Method
-!      Compute the generalized Eliashberg function
-!      Writen by Deng Tianqi
+! EPIC STAR generalized Eliashberg calculation (epic.x)
 !
-!      partly adapted from EPA code written by Georgy Samsonidze
+! Purpose
+!   Read the electron-phonon matrix elements (prefix.epa.k) produced by
+!   ph.x with electron_phonon='epa', accumulate the short-range and
+!   long-range generalized Eliashberg functions on the valence/conduction
+!   energy grids, and write prefix.epic.g2, prefix.epic.F and
+!   (when available) prefix.epic.invq2 for tau.epic.x.
 !
+! Input (standard input, one group per line):
+!   1. epa-file name (unformatted prefix.epa.k)
+!   2. output prefix
+!   3. job type (currently 'epic')
+!   4. VBM, dE_v, N_v, nbnd_min_v, nbnd_max_v
+!   5. CBM, dE_c, N_c, nbnd_min_c, nbnd_max_c
+!   6. electron Gaussian width and phonon Gaussian width (eV)
+!   7. optional external eigenvalue filename; blank or EOF uses the
+!      eigenvalues stored in the epa.k file.
+!
+! External eigenvalue file format (used for mixed-functional workflows such
+! as PBE DFPT + r2SCAN bands):
+!   line 1: nk nbnd
+!   lines 2..nk+1: kx ky kz e1 ... enbnd
+! k is in crystal coordinates (modulo reciprocal lattice vectors) and
+! energies are in eV.  qe2boltz-epic.py --epa-eig writes this file and
+! expands the QE symmetry-reduced NSCF list over the full point-group star
+! (plus time-reversed images for non-magnetic runs) so that every k and k+q
+! point in epa.k can be matched; --no-time-reversal disables the latter in
+! magnetically ordered calculations.
+!
+! Conventions
+!   * Energies in the input and the epa.k file are in Ry internally; the
+!     electronic grids and the Gaussian widths are specified in eV and
+!     converted with rytoev.
+!   * et is stored on the QE/EPA k-point order; for each q, xk is in crystal
+!     coordinates and is converted to Cartesian before the matrix-element
+!     calculation.  The legacy "average phonon frequency" record in the
+!     .epic.g2/.epic.invq2 headers is written in cm^-1 as the q-point
+!     average of sqrt(w2) per branch.
+!   * OpenACC directives (compiled by dm-qe with -acc) offload the two
+!     independent table builds: the electronic Gaussian table and the
+!     el_ph_abs(ipert,jpert,jsub,isub,ik) table.  The dominant scattering
+!     sum remains on the host because it calls symdyn_munu_new for each
+!     energy pair; for small grids the accelerator setup/copy overhead can
+!     outweigh the table-build speedup, so profile a representative size
+!     before deciding whether the OpenACC build is advantageous.
+!
+! Original EPIC STAR implementation by Deng Tianqi (2020), adapted to the
+! dm-qe/QE 8 build in this repository.
 !-----------------------------------------------------------------------
 
 program epic
@@ -49,6 +92,7 @@ program epic
   real(dp), allocatable :: x_q(:,:)
   real(dp), allocatable :: wq(:)
   real(dp), allocatable :: w2(:)
+  real(dp), allocatable :: wavg(:)
   real(dp), allocatable :: invw2(:)
   real(dp), allocatable :: invw(:)
   real(dp), allocatable :: omega(:)
@@ -78,6 +122,14 @@ program epic
   read(5, *) ev, dev, nev, bvmin, bvmax
   read(5, *) ec, dec, nec, bcmin, bcmax
   read(5, *) gtmp1, gtmp2
+  if (nev <= 0 .or. nec <= 0 .or. dev == 0.d0 .or. dec == 0.d0) then
+    write(0, '("invalid energy-grid parameters for valence/conduction windows")')
+    stop 1
+  endif
+  if (gtmp1 <= 0.d0 .or. gtmp2 <= 0.d0) then
+    write(0, '("electron and phonon Gaussian widths must be positive")')
+    stop 1
+  endif
   eigfile = ' '
   read(5, '(a)', iostat=ios) eigfile
   use_ext_eig = (ios == 0 .and. len_trim(eigfile) > 0)
@@ -93,6 +145,8 @@ program epic
   read(uni) ii, nat, ii, ii, nsym, ii, ii, &
       ii, nspin, nbnd, nmodes, nqs
   allocate( w2(nmodes))
+  allocate( wavg(nmodes))
+  wavg = 0.d0
   do ii = 1, 14
     read(uni)
   end do
@@ -105,12 +159,19 @@ program epic
     read(uni)
     read(uni) 
     do ll = 1, nmodes
-      if (sqrt(w2(ll)) > dEmax) then
-        dEmax = sqrt(w2(ll))
+      if (w2(ll) > 0.d0) then
+        if (sqrt(w2(ll)) > dEmax) then
+          dEmax = sqrt(w2(ll))
+        end if
+        wavg(ll) = wavg(ll) + sqrt(w2(ll))
       end if
     end do
   end do
   close(uni)
+  ! Legacy header field expected by tau.epic (average phonon frequency in
+  ! cm^-1); compute the branch-averaged value over the irreducible q points
+  ! instead of writing a placeholder zero.
+  if (nqs > 0) wavg = wavg / dble(nqs) * ry_to_cmm1
   dEmax = dEmax + 5.d0 * gtmp2 / rytoev
 
   open(uni, file = fni, form = 'unformatted', status = 'old')
@@ -263,6 +324,10 @@ program epic
     read(uni)
     read(uni)
     if (use_ext_eig) then
+      ! Replace EPA eigenvalues with the dense-NSCF values.  The converter
+      ! writes all symmetry-star equivalents (and all bands) so that the
+      ! exact k and k+q points below are present even when symmetry was used
+      ! in the NSCF run.  Comparison is modulo reciprocal lattice vectors.
       do ik = 1, nkstot
         ik_ext = 0
         do jj = 1, nk_ext
@@ -314,12 +379,13 @@ program epic
         allocate(gauss_ee(nsubbnd(ii), nkstot,nemax+ndemax))
         gauss_ee = 0.d0
         gauss_ep = 0.d0
-        !$acc data copyin(et,egrid,bpair,de) copy(gauss_ee)
+        !$acc data copyin(et,egrid,bpair,de,nsubbnd) copyout(gauss_ee)
         !$acc parallel loop collapse(2) present(et,egrid,gauss_ee) private(ibnd)
         do jj = 1, nemax+ndemax
           do ik = 1, nkstot ! including both k and k+q
             !$acc loop seq
             do isub = 1, nsubbnd(ii)
+              gauss_ee(isub,ik,jj) = 0.d0
               ibnd = isub + bpair(1,ii) - 1
               ! try to avoid underflow
               if (abs((et(ibnd, ik) - egrid(jj, ii, 1))*gtmp1) < 10.d0 &
@@ -341,7 +407,7 @@ program epic
         end do
         ! prepare look-up table for elph matrix
         allocate(el_ph_abs(nmodes, nmodes, nsubbnd(ii), nsubbnd(ii), nksqtot))
-        !$acc data copyin(el_ph_mat) copy(el_ph_abs)
+        !$acc data copyin(el_ph_mat) copyout(el_ph_abs)
         !$acc parallel loop collapse(3) present(el_ph_mat,el_ph_abs) private(ibnd,jbnd)
         do jpert = 1, nmodes
           do ipert = 1, nmodes
@@ -395,8 +461,12 @@ program epic
                 endif
               enddo
             enddo
-            call symdyn_munu_new(el_ph_sum, u, xq, s, invs, rtau, irt, at, &
-                bg, nsymq, nat, irotmq, minus_q)
+            ! If no (k,q,band) pair contributes, el_ph_sum is exactly zero;
+            ! skip the symmetry transform and the zero mode contraction.
+            if (vtmp1 > 0.d0) then
+              call symdyn_munu_new(el_ph_sum, u, xq, s, invs, rtau, irt, at, &
+                  bg, nsymq, nat, irotmq, minus_q)
+            endif
             do ll = 1, nmodes
               if (invw2(ll) .gt. 0.d0) then
                 factor = 0.5d0  * invw2(ll)
@@ -453,7 +523,7 @@ program epic
       write(uno, '(2e28.18e3, 2i8)') ee(ii), de(ii), ne(ii), nde(ii)
     enddo
     write(fmt, '("(", i0, "e30.18e3)")') nmodes
-    write(uno, fmt) (0.0d0, nu = 1, nmodes)
+    write(uno, fmt) (wavg(nu), nu = 1, nmodes)
     write(fmt, '("(3i8, ", i0, "e18.8e3)")') nmodes
     do ii = 1, nwin
       do jj = 1, ne(ii)
@@ -477,7 +547,7 @@ program epic
       write(uno2, '(2e28.18e3, 2i8)') ee(ii), de(ii), ne(ii), nde(ii)
     enddo
     write(fmt, '("(", i0, "e30.18e3)")') nmodes
-    write(uno2, fmt) (0.0d0, nu = 1, nmodes)
+    write(uno2, fmt) (wavg(nu), nu = 1, nmodes)
     write(fmt, '("(3i8, ", i0, "e18.8e3)")') nmodes
     do ii = 1, nwin
       do jj = 1, ne(ii)
@@ -494,6 +564,7 @@ program epic
   deallocate(x_q)
   deallocate(wq)
   deallocate(w2)
+  if (allocated(wavg)) deallocate(wavg)
   deallocate(dyn)
   deallocate(irt)
   deallocate(rtau)
@@ -502,6 +573,10 @@ program epic
 
 contains
 
+  ! read_external_eig: read an optional dense-NSCF eigenvalue override.
+  ! Format: header "nk nb", then nk records "kx ky kz e1 ... enb"; k is in
+  ! crystal coordinates and energies are in eV.  The routine allocates
+  ! xk_out(3,nk) and et_out(nb,nk) and stops with a clear message on error.
   subroutine read_external_eig(fname, xk_out, et_out, nk, nb)
     character(len=*), intent(in) :: fname
     real(dp), allocatable, intent(out) :: xk_out(:,:), et_out(:,:)

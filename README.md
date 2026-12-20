@@ -1,134 +1,187 @@
 # EPIC STAR
 
-Energy-dependent Phonon- and Impurity- limited Carrier Scattering Time AppRoximation (EPIC STAR) is an approximation for Boltzmann transport properties simulation.
+Energy-dependent Phonon- and Impurity-limited Carrier Scattering Time
+AppRoximation (EPIC STAR) is an approximation for Boltzmann transport
+properties simulation.
 
 The theoretical and implementation details are described in:
-Deng, T., Wu, G., Sullivan, M.B. et al. EPIC STAR: a reliable and efficient approach for phonon- and impurity-limited charge transport calculations. npj Comput Mater 6, 46 (2020). https://doi.org/10.1038/s41524-020-0316-7
 
-Currently the code only works for three-dimensional systems, and care should be taken in special cases, such as those extreme anisotropy, soft phonons, or flat bands.
+Deng, T., Wu, G., Sullivan, M.B. et al. EPIC STAR: a reliable and efficient
+approach for phonon- and impurity-limited charge transport calculations.
+*npj Computational Materials* **6**, 46 (2020).
+https://doi.org/10.1038/s41524-020-0316-7
 
-Knowledge of Quantum Espresso (especially ph.x) and BoltzTraP is needed, and please consult their manuals for input explanation.
+The code currently targets three-dimensional systems. Care should be taken
+with extreme anisotropy, soft phonons, and flat bands. Knowledge of Quantum
+ESPRESSO (especially `ph.x`) and BoltzTraP is assumed; consult their manuals
+for general input syntax.
 
- ## Installation
+For the QE 8 `dm_qe` GPU/Libxc port in this fork, read
+[`README_DMQE.md`](README_DMQE.md). For a complete step-by-step calculation
+guide, input/output reference, convergence advice, and troubleshooting, see
+[`docs/WORKFLOW.md`](docs/WORKFLOW.md). The audit findings, corrected
+numerical conventions, validation evidence, and remaining performance
+bottlenecks are in [`docs/AUDIT.md`](docs/AUDIT.md).
 
- Apply the corresponding patches for BoltzTraP and QE and compile as usual.
+## Installation
 
 ### dm-qe / QE 8.0dev GPU port (this fork)
 
-For the current `dm_qe` QE 8 tree (CUDA/OpenACC + Libxc), use the QE 8 overlay
-in `src/qe8-overlay/` instead of the QE 6.3 patch. See
-[`README_DMQE.md`](README_DMQE.md) for build instructions, the
-r2SCAN/VCA/SOC workflow, and GPU notes.
+For the current `dm_qe` QE 8 tree (CUDA/OpenACC + Libxc), use the QE 8
+overlay in `src/qe8-overlay/` instead of the QE 6.3 patch:
 
-BoltzTraP:
-1. Download and unpack BoltzTraP 1.2.5 as boltztrap-1.2.5:
-	`tar -jxvf boltztrap-1.2.5.tar.bz2`
-2. Apply patch:
-	`patch -p0 < ./epicstar/src/boltztrap-1.2.5-EPIC.patch`
-3. Configure and compile BoltzTraP as usual
+```bash
+./scripts/apply_to_dmqe.sh /path/to/dm_qe
+```
+
+See [`README_DMQE.md`](README_DMQE.md) for the exact NVHPC/CUDA/MKL build
+commands, BoltzTraP patches, and binary installation notes. The QE 8 overlay
+adds `epic.x`, `tau.epic.x`, and `frohlich.x`; supports fixed-occupation EPA;
+and includes the converter and external-eigenvalue path for mixed-functional
+(e.g. PBE DFPT + r2SCAN bands), VCA, and SOC workflows.
+
+### Upstream QE 6.3 / BoltzTraP 1.2.5 reference build
+
+BoltzTraP 1.2.5:
+
+1. Download and unpack BoltzTraP 1.2.5 as `boltztrap-1.2.5`.
+2. Apply patch `src/boltztrap-1.2.5-EPIC.patch`; for modern Fortran compilers
+   also apply `src/boltztrap-1.2.5-modern.patch` (see
+   [`README_DMQE.md`](README_DMQE.md) for the exact `patch -p1` invocation and
+   compile flags).
+3. Configure and compile BoltzTraP as usual.
 
 QE 6.3:
-1. Download and unpack QE 6.3 as q-e-qe-6.3:
-	`tar -zxvf q-e-qe-6.3.tar.gz`
-2. Apply patch:
-	`patch -p0 < ./epicstar/src/qe-6.3-EPIC.patch`
-3. Configure and compile ph as usual
+
+1. Download and unpack QE 6.3.
+2. Apply `src/qe-6.3-EPIC.patch` with `patch -p1` from the appropriate parent
+   directory and compile `ph` as usual. Do **not** apply this patch to QE 8;
+   use `src/qe8-overlay/` instead.
 
 ## Workflow
 
-1. Run SCF calculation using pw.x ('fixed' occupation is needed for polar correction).
+The complete workflow, with commands, input files, and convergence checks, is
+documented in [`docs/WORKFLOW.md`](docs/WORKFLOW.md). In short:
 
-2. Run DFPT calculation using ph.x to obtain dV\_scf (phonon perturbation potential).
+1. **SCF:** run `pw.x` with `occupations='fixed'` for the polar/Frohlich
+   workflow.
+2. **DFPT dV_scf:** run `ph.x` to obtain the phonon perturbation potential.
+   For polar materials optionally run `frohlich.x` with `lfroh=.true.` to
+   obtain `prefix.dyn1.froh`; `ph.x` should have fixed occupations and
+   `epsil=.true.`, with q=0 as the first q point.
+3. **SCF with empty bands:** rerun `pw.x` with sufficient conduction bands.
+4. **EPA matrix elements:** run `ph.x` with
+   `electron_phonon='epa', trans=.false.` to write `prefix.epa.k`.
+5. **Dense NSCF:** run `pw.x` with `calculation='nscf'` and
+   `verbosity='high'` on the dense k grid, then convert it with
+   `qe2boltz-epic.py` to generate the BoltzTraP input.
+6. **BoltzTraP:** run the patched BoltzTraP to obtain `prefix.transdos`,
+   `prefix.sigxx`, and `prefix.curv`.
+7. **`epic.x`:** compute the generalized Eliashberg functions
+   `prefix.epic.g2`, `prefix.epic.invq2`, and `prefix.epic.F`.
+8. **`tau.epic.x`:** compute conductivity, mobility, Seebeck coefficient,
+   power factor, and electronic thermal conductivity for electrons, holes,
+   and the combined system.
 
-   2. 1. optional: run frohlich.x with lfroh = .true. to obtain Frohlich interaction strength file prefix.dyn1.froh.
-      This requires running ph.x with 'fixed' occupation and epsil = .true., and q=0 Gamma point should be the first q-point.
+### Input files
 
-3. Re-run SCF calculation using pw.x with sufficient empty bands in order to compute el-ph matrix for conduction bands.
+#### `epic.x`
 
-4. Run DFPT calculation with trans = .false. and electron\_phonon = 'epa' to obtain el-ph matrix elements file (prefix.epa.k).
+The input for **epic.x** is similar to the EPA input because it reads the
+`prefix.epa.k` file generated by `ph.x` with `electron_phonon='epa'`.
 
-5. Run NSCF calculation on a denser k-grid to obtain band structure needed by BoltzTraP. Then use qe2boltz-epic.py to generated BoltzTraP input.
+| Lines | Description |
+|---|---|
+| `Si.epa.k` | `epa.k` file produced by `ph.x` with `electron_phonon='epa'` |
+| `Si` | prefix for output files |
+| `epic` | job type; currently only `epic` is used |
+| `6.2586 -0.0027211383860484776 200 1 4` | VBM, dE_v, N_E_v, nbnd_min_v, nbnd_max_v |
+| `6.6992  0.0027211383860484776 200 5 8` | CBM, dE_c, N_E_c, nbnd_min_c, nbnd_max_c |
+| `0.2 0.005` | electron and phonon Gaussian smearing parameters in eV |
+| `Si.epa.eig` (optional) | external eigenvalue filename; blank/omitted uses eigenvalues in `epa.k` |
 
-6. Run modified BoltzTraP program for prefix.transdos, prefix.sigxx, and prefix.curv.
+For lines 4 and 5:
 
-7. Run epic.x to compute the generalized Eliashberg function which describes the short-range el-ph interaction.
+| Symbol | Explanation |
+|---|---|
+| VBM(CBM) | valence (conduction) band edge energy in eV |
+| dE_v(dE_c) | energy sampling step in eV for the generalized Eliashberg function; negative for valence, positive for conduction |
+| N_E_v(N_E_c) | number of energy sampling points in the valence (conduction) window |
+| nbnd_min_v, nbnd_max_v (nbnd_min_c, nbnd_max_c) | first and last band indices of the valence (conduction) bands to include |
 
-8. Run tau.epic.x to compute transport properties at arbitrary condition (temperature, doping, etc.).
+The magnitudes of `dE_v` and `dE_c` must equal the BoltzTraP energy step
+`deltae * rytoev` (the converter uses `deltae = 0.0002 Ry`, i.e.
+`0.002721138386... eV`). `tau.epic.x` checks this and stops on a mismatch.
+The optional 7th line reads a file with header `nk nb` followed by
+`kx ky kz e1 ... enbnd` records: k in crystal coordinates and energies in eV.
+`qe2boltz-epic.py --epa-eig` writes this file, including all bands and the
+symmetry/time-reversed star of the dense NSCF k points, for the mixed
+PBE-DFPT/r2SCAN workflow.
 
-### Input file for epic.x, frohlich.x and tau.epic.x
+#### `frohlich.x`
 
-#### epic.x
+The input namelist is largely identical to QE's `dynmat.x`; the added options
+are:
 
-The input for **epic.x** is rather similar to epa.x, as it reads the epa.k file originally generated for EPA.
+| Option | Description |
+|---|---|
+| `lfroh` | `.true.` to compute the Frohlich interaction strength; `.false.` makes `frohlich.x` behave like `dynmat.x` |
+| `nmesh` | number of angular sampling points for the spherical average of the Frohlich interaction strength; forced to an odd value internally |
 
-| Lines                       | Description                                                        |
-|-----------------------------|--------------------------------------------------------------------|
-| `Si.epa.k`                  | epa.k file produced by ph.x with electron\_phonon = 'epa'          |
-| `Si`                        | prefix for output files, including generalized Eliashberg function |
-| `epic`                      | job type. Currently only 'epic' is used.                           |
-| `6.2586 -0.0027211 200 1 4` | VBM, dE\_v, N\_E\_v, nbnd\_min\_v, nbnd\_max\_v                    |
-| `6.6992  0.0027211 200 5 8` | CBM, dE\_c, N\_E\_c, nbnd\_min\_c, nbnd\_max\_c                    |
-| `0.2 0.005`                 | Electron and phonon smearing paramters in eV                       |
+For Si/SiGe (nonpolar) no `.froh` file is needed. For polar materials,
+`frohlich.x` writes `prefix.dyn1.froh` containing mode frequencies,
+`|q|^2|g^L|^2`, and the spherical-averaged dielectric constant.
 
-Optional 7th line: path to an external eigenvalue file (`nk nb` header, then
-`kx ky kz e1 e2 ...` records with crystal-coordinate k and eV energies) used
-in place of the eigenvalues stored in `epa.k`. See `README_DMQE.md` for the
-r2SCAN mixed-functional and VCA/SOC workflow.
+#### `tau.epic.x`
 
-For line 4 and 5:
-| Symbol                                               | Explanation                                                                               |
-|------------------------------------------------------|-------------------------------------------------------------------------------------------|
-| VBM(CBM)                                             | valence (conduction) band edge energy in eV                                               |
-|dE\_v(dE\_c)                                          | valence (conduction) band energy sampling step in eV, for generalized Eliashberg function |
-|N\_E\_v(N\_E\_c)                                      | number of energy sampling points for valence (conduction) band                            |
-|nbnd\_min\_v,nbnd\_max\_v(nbnd\_min\_c, nbnd\_max\_c) | min and max indices of valence (conduction) bands to include                              |
+| Lines | Description |
+|---|---|
+| `Si` | prefix, same as QE, BoltzTraP and `epic.x` |
+| `2` | spin degeneracy (`2` for scalar; `1` for LSDA or noncollinear/SOC spinor calculations) |
+| `300` | temperature in K (must be > 0) |
+| `6.5 6.51` | lowest and highest chemical potential in eV; an optional third number is a conduction-band scissor shift in eV |
+| `2` | number of chemical potential samples; an optional second number sets a fixed signed carrier density in m^-3 (positive n-type, negative p-type) |
+| `imp` | scattering mechanisms: `crta` (constant relaxation time), `eph` (intrinsic el-ph), `tf-eph` (Thomas-Fermi-screened el-ph), or `imp` (TF-screened el-ph + ionized impurity) |
+| `39.14770475` | unit-cell volume in Ang^3 |
+| (blank) or `prefix.dyn1.froh` | `.froh` filename; leave blank to omit the Frohlich correction |
+| `0.0 14.323856554` | impurity density (m^-3) and averaged dielectric constant; required for `tf-eph` and `imp`. Set `n_imp=0` for charge neutrality. When a `.froh` file is given, `eps_r=0` is accepted as a placeholder and the dielectric constant from `.froh` is used |
 
-#### frohlich.x
+If line 5 contains a second number (fixed carrier density), one chemical
+potential is found by bisection and the chemical-potential scan is disabled.
+If a `.froh` file is provided it overwrites `eps_r`. In CRTA mode the
+`.epic.g2` header is still read for the VBM/CBM band edges; `tau.dat` and
+`invtau.dat` are not emitted.
 
-The input file for frohlich.x is largely identical to dynmat.x of QE. Only the following two optionas are added:
+### Output files and conventions
 
-| Options | Description                                                                                                                         |
-|---------|-------------------------------------------------------------------------------------------------------------------------------------|
-| lfroh   | .true. to compute Frohlich interaction strength. If .false. frohlich.x is identical to dynmat.x                                     |
-| nmesh   | number of angular sampling point for numerical integration, needed to compute spherically averaged Frohlich interaction strength    |
+`epic.x` generates `prefix.epic.g2` (generalized Eliashberg function),
+`prefix.epic.invq2` (long-range `1/q^2` correction), and `prefix.epic.F`.
 
-#### tau.epic.x
+`tau.epic.x` generates:
 
-The input for **tau.epic.x**:
+- `prefix.ncarrier.dat`: positive electron and hole concentrations in m^-3
+- `prefix.tau.dat`, `prefix.invtau.dat`, and (for `imp`) `prefix.invtau_imp.dat`
+- `prefix.TFlength.dat` (for `tf-eph`/`imp`): Thomas-Fermi and Debye lengths
+- `prefix.sigma.dat`, `prefix.Seebeck.dat`, `prefix.PF.dat`,
+  `prefix.mobility.dat`, `prefix.kappa.dat`
+- electron-only `prefix.e.*` and hole-only `prefix.h.*` versions
 
-| Lines             | Description                                                                                                                         |
-|-------------------|-------------------------------------------------------------------------------------------------------------------------------------|
-| `Si`              | prefix, same as QE, BoltzTraP and epic.x                                                                                            |
-| `2`               | spin degeneracy (2 for nspin = 1; 1 for nspin = 2 or noncollinear/SOC nspin = 4)                                                     |
-| `300`             | temperature in K                                                                                                                    |
-| `6.5 6.51`        | lowest and highest chemical potential (Fermi level) in eV                                                                           |
-| `2`               | number of chemical potential to sample. Optional: an extra number to define a desired carrier density in m^-3 (positive for n-dope) |
-| `imp`             | scattering mechanisms: `eph` for el-ph only, `tf-eph` for Thomas-Fermi screened el-ph, `imp` for TF-screened el-ph + el-imp         |
-| `39.14770475`     | unit-cell volume in Ang^3                                                                                                           |
-| ``                | filename of .froh file generated by frohlich.x. Leave blank to neglect Frohlich correction.                                         |
-| `0.0 14.323856554`| Impurity density and averaged dielectric constant. If impurity density is zero, n_imp == abs(n_doping)                              |
+The current port follows the paper's definitions: `n_e` and `n_h` are
+positive; `ntot = n_e + n_h`; electron/hole mobilities are positive;
+`S = (1/(-eT)) sigma^-1 K^1` (Seebeck sign of paper Eq. 14); tensor columns
+are `xx, xy, xz, yy, yz, zz`. The historical upstream benchmark archives
+predate the sign/normalization corrections and must be interpreted with the
+notes in [`docs/AUDIT.md`](docs/AUDIT.md).
 
-Note if .froh file is provided, averaged dielectric constant is read from .froh and overwrite the option here.
+## Examples and validation
 
-If desired carrier density is provided in line 5 after number of chemical potential sample, one single chemical potential corresponding to this density is used.
-
-### Output files
-
-epic.x is used to generate the following files:
-
-prefix.epic.g2:    containing generalized Eliashberg function
-prefix.epic.invq2: containing information for Frohlich correction
-
-tau.epic.x is used to generate the following files:
-
-prefix.{data}.dat:   containing transport data (conductivity sigma, mobility, Seebeck coefficient, power factor PF etc.)
-prefix.e.{data}.dat: same as above, with only conduction band contribution
-prefix.h.{data}.dat: same as above, with only valence band contribution
-
-## Examples
-
-Simple examples for silicon and gallium arsenide are provided. See their respective test.sh for details.
+The `examples/` directory contains Si and GaAs examples and benchmark
+archives. `examples/README.md` explains how to run the example scripts with
+the QE 8 build. The audit report [`docs/AUDIT.md`](docs/AUDIT.md) documents
+the official Si/GaAs benchmark comparisons, corrected sign conventions, and
+the remaining performance bottlenecks.
 
 ## Licenses
 
-Patches to Quantum ESPRESSO and BoltzTraP are distributed under GPL-2.0 and LGPL-3.0+ licenses, respectively.
+Patches to Quantum ESPRESSO and BoltzTraP are distributed under GPL-2.0 and
+LGPL-3.0+ licenses, respectively.

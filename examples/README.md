@@ -1,12 +1,48 @@
-# examples
+# Examples
 
-Si: example for non-polar semiconductor silicon
+- `Si/`: non-polar silicon workflow and reference input files.
+- `GaAs/`: polar gallium-arsenide workflow including `frohlich.x`.
+- `Si.benchmark.tar.gz`, `GaAs.benchmark.tar.gz`: upstream reference
+  outputs for comparison.
+- `script/qe2boltz-epic.py`: copy of the QE-to-BoltzTraP/EPIC STAR converter
+  (kept byte-identical to `src/qe2boltz-epic.py`).
 
-GaAs: example for polar semiconductor gallium arsenide
+## Running the example drivers
 
-# Notes
+The example `test.sh` scripts use environment variables instead of hardcoded
+paths:
 
-1. Si.benchmark.tar.gz and GaAs.benchmark.tar.gz contains example output for comparison.
+```bash
+export QE_BIN=/path/to/QE-dm/bin
+export BOLTZ_BIN=/path/to/boltztrap-1.2.5/src
+export SCRIPT_BIN=/path/to/EPICSTAR/examples/script
+export MPIRUN=mpirun       # or the NVIDIA MPI launcher on this machine
+export NP=2
+export OMP_NUM_THREADS=1
+./examples/Si/test.sh
+```
 
-2. The parameters are designed for fast test and demonstration only, and are not expected to achieve meaningful results.
-   Real calculations must be carried out after proper convergence test.
+Set `CUDA_VISIBLE_DEVICES` (and any MPIIO/GPU binding variables required by
+your launcher) before running when the QE binaries are GPU-enabled. The
+example inputs use small/demonstration grids; they are intended to verify the
+workflow and are **not** converged production settings. Real production
+calculations require k/q-mesh, empty-band, smearing, and transport-grid
+convergence tests.
+
+## Benchmark reference files
+
+The benchmark archives were produced with the original upstream QE 6.3
+code. They are useful for qualitative regression checks, but the corrected
+fork intentionally reports:
+
+- positive `n_h` and positive hole mobility (the upstream code used signed
+  negative hole density);
+- Seebeck coefficients with the paper Eq. (14) sign (n-type negative, p-type
+  positive), while `PF` and `kappa` are unchanged by that sign convention;
+- total combined carrier density `n_e+n_h` and a correspondingly defined
+  combined mobility;
+- corrected near-band-edge energy-table indexing and Brooks-Herring impurity
+  screening, which slightly changes impurity-limited mobilities and rates.
+
+See [`../docs/AUDIT.md`](../docs/AUDIT.md) for the complete list and the
+validation evidence.

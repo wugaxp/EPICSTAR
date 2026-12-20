@@ -1,51 +1,66 @@
-## Step 0 setup environmental variables for executable location ##
+#!/usr/bin/env bash
+# Generic EPIC STAR GaAs (polar) example driver.
+#
+# Usage:
+#   QE_BIN=/path/to/QE-dm/bin BOLTZ_BIN=/path/to/boltztrap/src \
+#   SCRIPT_BIN=/path/to/EPICSTAR/examples/script ./test.sh
+#
+# The small input grids are demonstration/test settings; see
+# ../../docs/WORKFLOW.md for production convergence and polar/Frohlich notes.
+set -euo pipefail
 
-export QE_BIN="/home/dengtq/scratch/EPIC/q-e-qe-6.3-EPIC-public-test/bin/"
-export BOLTZ_BIN="/home/dengtq/scratch/EPIC/boltztrap-EPIC-public-test/src/"
-export SCRIPT_BIN="/home/dengtq/scratch/EPIC/script/"
-export OMP_NUN_THREADS=1
+QE_BIN="${QE_BIN:-/home/wug/QE-dm/bin}"
+BOLTZ_BIN="${BOLTZ_BIN:-/path/to/boltztrap-1.2.5/src}"
+SCRIPT_BIN="${SCRIPT_BIN:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../script" && pwd)}"
+MPIRUN="${MPIRUN:-mpirun}"
+NP="${NP:-2}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
 
-## Step 1 SCF ##
-cd phonon
-mpirun -np 48 $QE_BIN/pw.x -nk 4 -inp scf.in 1> scf.out 2>> test.err
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-## Step 2 DFPT for dV_scf ##
-mpirun -np 48 $QE_BIN/ph.x -nk 4 -inp  ph.in 1>  ph.out 2>> test.err
+run_mpi() {
+  "$MPIRUN" -np "$NP" "$@"
+}
 
-## Step 2.1 Frohlich coupling strength ##
-$QE_BIN/frohlich.x -inp  froh.in 1>  froh.out 2>> test.err
+# Step 1: SCF
+cd "$SCRIPT_DIR/phonon"
+run_mpi "$QE_BIN/pw.x" -in scf.in > scf.out 2> test.err
 
-## Step 3 re-run SCF to include empty bands ##
-mpirun -np 48 $QE_BIN/pw.x -nk 4 -inp scf.elph.in 1> scf.elph.out 2>> test.err
+# Step 2: DFPT for dV_scf and dielectric/Born data
+run_mpi "$QE_BIN/ph.x" -in ph.in > ph.out 2>> test.err
 
-## Step 4 re-run ph.x to compute el-ph matrix elements and write to GaAs.epa.k ##
-mpirun -np 48 $QE_BIN/ph.x -nk 4 -inp  ph.elph.in 1>  ph.elph.out 2>> test.err
-cd ../
+# Step 2.1: optional polar Frohlich coupling strength
+"$QE_BIN/frohlich.x" -in froh.in > froh.out 2>> test.err
 
-## Step 5.1 run NSCF calculation on denser k-grid ##
-cd boltztrap
-mpirun -np 48 $QE_BIN/pw.x -nk 4 -inp scf.in  1> scf.out  2>> test.err
-mpirun -np 48 $QE_BIN/pw.x -nk 4 -inp nscf.in 1> nscf.out 2>> test.err
+# Step 3: rerun SCF with empty bands
+run_mpi "$QE_BIN/pw.x" -in scf.elph.in > scf.elph.out 2>> test.err
 
-## Step 5.2 generate BoltzTraP input ##
-$SCRIPT_BIN/qe2boltz-epic.py GaAs nscf.out
+# Step 4: rerun ph.x for EPA matrix elements (GaAs.epa.k)
+run_mpi "$QE_BIN/ph.x" -in ph.elph.in > ph.elph.out 2>> test.err
+cd "$SCRIPT_DIR"
 
-cd GaAs-boltz
+# Step 5.1: NSCF on the dense transport grid
+cd "$SCRIPT_DIR/boltztrap"
+run_mpi "$QE_BIN/pw.x" -in scf.in > scf.out 2>> test.err
+run_mpi "$QE_BIN/pw.x" -in nscf.in > nscf.out 2>> test.err
 
-## Step 6 run modified BoltzTraP ##
-$BOLTZ_BIN/BoltzTraP BoltzTraP.def
+# Step 5.2: generate BoltzTraP input
+"$SCRIPT_BIN/qe2boltz-epic.py" GaAs nscf.out
 
-## Step 7.1 soft-link files ##
-cd ../
+# Step 6: run modified BoltzTraP
+cd "$SCRIPT_DIR/boltztrap/GaAs-boltz"
+"$BOLTZ_BIN/BoltzTraP" BoltzTraP.def
 
+# Step 7.1: link files needed by epic.x/tau.epic.x
+cd "$SCRIPT_DIR/boltztrap"
 ln -fs ../phonon/GaAs.epa.k ./GaAs.epa.k
 ln -fs ../phonon/GaAs.dyn1.froh ./GaAs.dyn1.froh
 ln -fs ./GaAs-boltz/GaAs.curv     ./GaAs.curv
 ln -fs ./GaAs-boltz/GaAs.sigxx    ./GaAs.sigxx
 ln -fs ./GaAs-boltz/GaAs.transdos ./GaAs.transdos
 
-## Step 7.2 run epic.x to compute generalized Eliashberg function ##
-$QE_BIN/epic.x     < epic.in 1> epic.out 2>> test.err
+# Step 7.2: generalized Eliashberg function
+"$QE_BIN/epic.x" < epic.in > epic.out 2>> test.err
 
-## Step 8 run tau.epic.x to compute transport properties ##
-$QE_BIN/tau.epic.x < tau.in  1> tau.out  2>> test.err
+# Step 8: transport properties including the polar correction
+"$QE_BIN/tau.epic.x" < tau.in > tau.out 2>> test.err

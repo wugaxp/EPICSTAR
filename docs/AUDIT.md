@@ -1,0 +1,199 @@
+# EPIC STAR Code Audit, Fixes, and Validation
+
+Audit date: 2026-12-20. Scope: the QE 8 `dm_qe` overlay (`epic.f90`,
+`tau.epic.f90`, `frohlich.f90`), `src/qe2boltz-epic.py`, the BoltzTraP
+patches, and the build/run documentation in this fork.
+
+The audit combined line-by-line source review, comparison with the upstream
+QE 6.3 EPIC STAR patch and the published EPIC STAR paper (Deng et al.,
+*npj Comput. Mater.* **6**, 46 (2020)), and numerical checks against the
+shipped Si and GaAs benchmark archives. The main goal was to ensure that
+reported transport results are numerically meaningful and that failures are
+explicit rather than silent.
+
+## 1. Correctness bugs fixed
+
+### 1.1 QE-to-BoltzTraP converter (`src/qe2boltz-epic.py`)
+
+| Severity | Problem | Fix and verification |
+|---|---|---|
+| High | Symmetry rows in QE 8 can carry a fractional-translation column `f = ( 0.2500000 )` on the same line. The old parser read the last three integers on the line and corrupted 24 of 48 Si operations into values such as `2500000`. | Parse the first parenthesized integer triplet on each row, transpose to the BoltzTraP convention, and validate `det = +-1`. On the official Si benchmark the generated `.struct` now matches the reference exactly. |
+| High | `--epa-eig` shifted band indices when `nbnd_exclude > 0` while `epic.x` indexes bands relative to the full `epa.k` band list; this could trigger `nbnd_ext < nbnd` or silently use the wrong bands. | The external `.epa.eig` file always writes all `nbnd` bands; `nbnd_exclude` affects only the BoltzTraP input. Verified with `nbnd_exclude=1`. |
+| High | The `--epa-eig` star expansion used only spatial rotations. Non-centrosymmetric cells (e.g. GaAs) also reduce k points by time reversal `k -> -k`, so some `epa.k` k+q points were missing. | Expand both `S k0` and `-S k0` by default, with `--no-time-reversal` for magnetically ordered calculations. On the GaAs benchmark, star expansion reduced missing ph.x k points from 15/20 to 0/20 for the small printed q blocks; Si still expands to exactly the full 24^3 grid (13,824 points). |
+| High | The QE 8 LSDA line `number of electrons = 8.00 (up: 4.00, down: 4.00)` was parsed from the final number, giving 4.00 instead of the total 8.00. | Parse the total after `=` (falling back to the last token for older formats). The representative LSDA line now returns 8.00. |
+| Medium | `calculation='bands'` outputs can contain `band energies (ev)` but usually lack the Fermi/HOMO-LUMO record; the parser neither accepted the block wording nor documented the missing-Fermi failure clearly. | Accept both `bands (ev)` and `band energies (ev)` blocks and document that a `calculation='nscf'` output with `verbosity='high'` is required for the Fermi record. |
+| Medium | Energy-file construction used repeated Python string concatenation, which is O(N²) for dense grids and large band counts. | Stream the output with a file handle; symmetry is parsed once instead of re-reading the output. |
+| Medium | `examples/script/qe2boltz-epic.py` was stale and retained the old symmetry, `nbnd_exclude`, and parser bugs. | Synchronized byte-for-byte with `src/qe2boltz-epic.py`; parity checked with `cmp`. |
+
+### 1.2 `epic.x` (`src/qe8-overlay/PHonon/PH/epic.f90`)
+
+| Severity | Problem | Fix and verification |
+|---|---|---|
+| High | The OpenACC Gaussian-table data clause omitted `nsubbnd` (referenced inside the kernel), and the matrix table used `copy` instead of a write-only mapping. | Added `nsubbnd` to `copyin`, wrote every Gaussian element on the device with `copyout`, and used `copyout` for the fully overwritten `el_ph_abs` table. CPU-vs-OpenACC smoke outputs differ by at most `2e-14` (`F` and `invq2` are bitwise equal). |
+| Medium | `symdyn_munu_new` was called for every energy pair even when `vtmp1 == 0` and `el_ph_sum` was identically zero. | Skip the symmetry transform when `vtmp1 == 0`; still update the long-range contribution and modes as before. |
+| Medium | The legacy header field for average phonon frequency was always written as zero, leaving `tau.epic`'s now-unused margin/legacy metadata misleading. | Accumulate `sqrt(w2)` over q points per branch and write the average in cm^-1 in both `.epic.g2` and `.epic.invq2`. For the Si smoke case this gives plausible branch averages (106-492 cm^-1) while the physical `g2` values remain unchanged. |
+| Medium | External eigenvalue matching does a linear scan of the expanded file for every q and every k, and the first pass re-reads the entire unformatted `epa.k`. | Documented as performance bottlenecks in section 3; the converter now expands the star and all bands so the matching is well-defined. A future hash/sorted lookup is recommended for very large grids. |
+
+### 1.3 `tau.epic.x` (`src/qe8-overlay/PHonon/PH/tau.epic.f90`)
+
+| Severity | Problem | Fix and verification |
+|---|---|---|
+| High | Fixed-density mode was accidentally disabled by a working-tree initialization (`fixed_n=.false.`) after the input had set it true. | Removed the overwrite; fixed-density runs now reach the bisection. Positive and negative target tests (`+1e26` and `-1e26 m^-3`) converge to the requested density and a chemical potential away from the scan endpoint. |
+| High | `tf-eph` did not read the dielectric-constant line, leaving `eps_r` uninitialized for Thomas-Fermi screening. | Read line 9 for `tf-eph` and `imp`; allow `eps_r=0` as a placeholder when a `.froh` file supplies the dielectric constant; validate the final value. Tested Si `tf-eph` and GaAs `.froh` paths. |
+| High | `tdf` accumulation for the Seebeck coefficient omitted the minus sign from paper Eq. (14) (`S = 1/(-eT) K0^-1 K1`). N-type Si reported positive Seebeck, opposite the standard sign. | Negate both `sigS_e` and `sigS_h` accumulations. Seebeck outputs now have the standard n-type/p-type signs; `PF = sigS*S` and `kappa` remain unchanged for fixed scattering data because they are quadratic in `sigS/S`. |
+| High | `n_h` was built from `f-1`, so it was negative for holes; `ntot = n_e + n_h` subtracted holes from electrons, making combined mobility ill-conditioned near neutrality and hole mobility negative. | `n_h` is now the positive hole density `-\int (f-1) \rho dE`; `ntot=n_e+n_h` is the total carrier density; `mob_h` is positive; impurity charge neutrality uses `abs(n_e-n_h)`; the fixed-doping bisection keeps its signed net carrier density internally. Verified with n-type and p-type fixed-doping runs. |
+| High | Brooks-Herring screening parameter used `1/m*` instead of `m*` relative to paper Eq. (11): `gamma = 8 m_b E L^2/hbar^2 = 4 (m_b/m_e) E/(h2b2me*LDm2)`. | Replaced the inverse mass with `abs(m_eff_b(i))` in both valence and conduction loops. The benchmark impurity scattering rates change accordingly and are now consistent with Eq. (11). |
+| High | The Eliashberg tables were indexed by grid-step count (`loc_ev-i`) while the BoltzTraP grid can be offset from the input band edge; near-edge states could be skipped or looked up at the wrong energy, and out-of-window indices could read beyond array bounds. | Locate loop boundaries from `en(i)<=ev` and `en(i)>=ec`, compute table `ii` from the actual energy via `nint((en(i)-ev)/dev)+1` and conduction analog, validate all indices, and guard final-state `jj` against the transdos grid. `dev/dec` must match the transdos step within 1e-5. |
+| High | `m_eff_b` was uninitialized in the gap and at edge points, and Frohlich loops indexed `i+-dloc_wfroh` without bounds or band checks. | Initialize `m_eff_b` for all grid points from the energies (zero in the gap), and guard every Frohlich endpoint against `1..nlines` and the correct valence/conduction mass sign. |
+| High | CRTA mode left `epic.g2`/scattering arrays uninitialized and later crashed in `navg`/deallocation. | CRTA reads the `.epic.g2` header for band edges, skips all scattering-rate arrays and `tau/invtau` output, and guards all conditional allocations/deallocations. CRTA now exits successfully on the Si benchmark. |
+| Medium | Uninitialized `temp2` in the temperature check; T=0 was accepted despite `1/T`. | Reject `temp1 <= 0 K` with a clear message; use `implicit none`. |
+| Medium | The 2D matrix branch of the transport tensor code used total `sigS` for both electron and hole Seebeck. | Use `sigS_e` and `sigS_h`; the 3D branch uses the corresponding `S_e`/`S_h` explicitly. |
+| Medium | Curvature determinant was not checked before division/cube root, and an open error for `curv` relied on an uninitialized `iostat`. | Open `curv` with `err=101` and a nonzero `stop 1`; compute the determinant, require positive finite curvature, and set `m_eff=0` for indefinite/degenerate curvature instead of propagating NaN/Inf. |
+| Medium | Output tensor loops printed lower-triangle elements under upper-triangle headers; `ncarrier` and `invtau` headers had wrong units/sign labels. | Output upper-triangle indices in the documented `xx,xy,xz,yy,yz,zz` order; correct headers to m^-3 and s^-1. |
+| Medium | Missing `curv` file ended with exit code 0 after printing a message. | The error label now stops with code 1. |
+
+### 1.4 Frohlich utility (`src/qe8-overlay/PHonon/PH/frohlich.f90`)
+
+No verified numerical port bug was found beyond the required QE 8 `atm`
+length update (3 -> 6) and documentation/comments. The GaAs `frohlich.x`
+benchmark reproduces the reference output to numerical precision (mode 6
+relative difference ~2e-7; tiny acoustic modes are at the 1e-21 noise
+level).
+
+## 2. Verification summary
+
+### 2.1 Build and runtime
+
+- `dm_qe` compiled with NVFortran 26.11, CUDA 13.4, Libxc, MKL, and OpenACC;
+  `ph.x`, `epic.x`, `tau.epic.x`, and `frohlich.x` were rebuilt and
+  installed into `/home/wug/QE-dm/bin`.
+- `ldd` reported no unresolved runtime libraries for the new binaries.
+- `epic.x` external-eigenvalue smoke with symmetry-expanded k points
+  (64/64 in the small smoke, 13,824 for the official 24^3 Si benchmark)
+  completed successfully; the star-expanded 64-point test produced a bitwise
+  identical `.epic.g2` to the full-grid external file.
+
+### 2.2 Official benchmark checks
+
+- Converter on `examples/Si.benchmark`:
+  - `Si.struct` matches the reference symmetry operators; the old parser
+    failed 24/48 operations.
+  - `Si.energy` agrees with the reference to a maximum absolute difference of
+    `5e-12 Ry` (reference precision 12 digits).
+  - `Si.intrans` agrees numerically; only comment text differs.
+- Converter on `examples/GaAs.benchmark`:
+  - Detects 24 symmetry operations without inversion.
+  - Time-reversed star expansion covers the printed ph.x q-block k points:
+    0 missing with time reversal versus 15 missing without it (for the 20
+    printed small-grid points).
+- `epic.x` OpenACC vs CPU reference on the smoke dataset:
+  - `g2` max absolute difference `2.0e-14`;
+  - `F` and `invq2` max difference `0` (bitwise equal);
+  - CPU 0.9 s vs OpenACC 1.8 s on this tiny grid, showing that accelerator
+    setup/copy overhead can exceed the table-build saving for small jobs.
+- `tau.epic.x` official Si benchmark:
+  - `imp`, `eph`, `tf-eph`, and `crta` all exit with code 0.
+  - Fixed doping `+1e26 m^-3` gives `n_e=1.00000003e26 m^-3` at
+    `mu=6.76655 eV`; fixed doping `-1e26 m^-3` gives
+    `n_h=1.000001e26 m^-3` at `mu=6.19756 eV`.
+  - `h.mobility` is now positive; `Seebeck` is negative for n-type Si and
+    positive for p-type fixed doping; `ncarrier` reports positive `n_e`,
+    `n_h`.
+  - A deliberately mismatched `epic.in` energy step is rejected with a clear
+    message; a missing `curv` file exits with code 1; T=0 K is rejected.
+  - GaAs `.froh` runs, including an `imp` input with `0.0 0.0` as the
+    dielectric placeholder, complete without out-of-bounds reads.
+
+### 2.3 Expected differences from the upstream benchmark archives
+
+The archives in `examples/*.benchmark.tar.gz` were generated by the original
+upstream code before the fixes above. Therefore they are useful for
+qualitative/regression comparison but exact numerical equality is not
+expected for quantities affected by the corrected physics:
+
+- `n_h` and hole mobility now have positive signs; `n_h` therefore changes
+  sign while its magnitude is unchanged.
+- Seebeck outputs change sign (the absolute value also shifts slightly because
+  the energy-table mapping and impurity scattering are corrected).
+- `ntot` is now total carrier density `n_e+n_h`, so combined `mobility.dat`
+  changes (and no longer diverges near charge neutrality).
+- `invtau`/`mobility`/`PF`/`kappa` change near band edges because table
+  indices are now energy-based and the first valence/conduction grid points
+  are no longer skipped; impurity rates additionally reflect the corrected
+  Brooks-Herring `gamma`.
+- For the official Si `imp` run at `mu=6.5 eV`, `e.mobility` changes from
+  `0.1458` to `0.1487 m^2/V/s` and `h.mobility` from `-0.09452` to
+  `+0.09506 m^2/V/s`; the changes are consistent with the corrected near-edge
+  window and impurity factor. The full comparison values are in the
+  benchmark output logs generated during validation.
+
+## 3. Remaining performance bottlenecks and recommendations
+
+These are measured or directly evident from the current implementation; they
+are documented so production grid choices and future optimization are
+informed.
+
+1. **`epic.x` dominant scattering reduction (highest priority).** The host
+   loops over `(nwin, nemax, 2*ndemax-1, nksqtot, nsubbnd^2, nmodes^2)` and
+   call `symdyn_munu_new` per energy pair still run on the CPU. Scaling is
+   roughly `O(Nq * NE * Nomega * Nk_irr * Nbnd^2 * Nph^2)`. A practical
+   Gaussian cutoff (instead of the current 10-sigma/`>0` selection), sparse
+   lists of nonzero Gaussian weights, batching the mode contractions, and a
+   GPU/OpenMP reduction of this loop would be the largest speedup.
+2. **OpenACC table transfers and allocation churn.** `el_ph_abs` is allocated
+   and copied per q/window; `el_ph_mat` is copied in full even when only a
+   subband slice is needed. For large grids (`nbands ~ 20`, `nksqtot ~ 1331`,
+   `nmodes=6`) the matrix can be hundreds of MB and repeated transfers can
+   dominate or exceed the 8 GiB GPU memory. Reuse device buffers, copy only
+   subband slices, and avoid host/device transfers inside the q loop.
+3. **`epic.x` I/O and external k matching.** The code reads `epa.k` twice
+   (the first pass skips 14+29 records per q to find `dEmax`, including large
+   matrix records), and the external-eigenvalue lookup is a linear scan
+   `O(nqs*nkstot*nk_ext)` per q. The symmetry-expanded `.epa.eig` can be the
+   full 11^3/22^3 grid; a hash/sorted table keyed by wrapped crystal
+   coordinates and seeking/streaming the input would remove this overhead.
+4. **`tau.epic.x` memory/work.** The full `tdf(3,3,nlines,nmu)` array is
+   materialized and then read again; the integrand can be accumulated
+   directly into `sigma/sigS/bigK`. `gavg_lr_v/c` duplicate the entire
+   `gavg` tables only to subtract them once. All `nmu`-sized tensors are held
+   simultaneously even though each mu sample is independent; streaming one
+   mu at a time would reduce memory and improve cache reuse. List-directed
+   reads of large `epic.g2`/`epic.invq2` tables are also a setup cost.
+5. **`tau.epic.x` scattering loops.** The current loop order repeatedly
+   strides through `gavg(nu,j,ii)` and `invtau(nu,i,m)`; making `j` the
+   contiguous inner dimension or accumulating a local scalar per `(nu,i,m)`
+   would improve vectorization. This is secondary to its already modest
+   runtime on benchmark grids.
+6. **Serial post-processing.** `tau.epic.x` and `frohlich.x` are serial and
+   do not use MPI; `frohlich.x` should not be launched with multiple ranks
+   because all ranks would write the same `.froh` file.
+
+## 4. Remaining limitations and risks
+
+- **Pure r2SCAN DFPT is not available in QE 8.** The mixed-functional
+  workflow (PBE DFPT/EPA + r2SCAN NSCF eigenvalues through `--epa-eig`) is
+  implemented and documented; it must be reported as mixed-functional.
+- **Full SOC production runs require fully relativistic pseudopotentials.**
+  Converter SOC/noncollinear handling and `epic.x`/`tau.epic.x` `nspin=4`
+  paths are implemented and smoke/coverage-tested; the current Si scalar
+  smoke did not exercise a full SOC DFPT calculation.
+- **Magnetic time reversal.** `--epa-eig` expands `k -> -k` by default for
+  non-magnetic systems; for magnetic systems use `--no-time-reversal` and
+  verify k-point matching.
+- **LSDA external eigenvalues.** `--epa-eig` rejects collinear LSDA because
+  the single-file external format does not represent two spin channels.
+- **CRTA input.** CRTA requires the `.epic.g2` header for VBM/CBM edges and
+  does not emit `tau.dat`/`invtau.dat`; it is intended for constant-tau
+  screening, not as a replacement for `eph`/`imp`.
+- **Anisotropic curvature signs in BoltzTraP.** The upstream EPIC BoltzTraP
+  patch stores `abs(curvaturegrid)` per curvature component. For cubic VCA
+  SiGe (and Si/GaAs) this is adequate, but for strongly anisotropic/lower
+  symmetry materials the signed tensor should be verified or symmetrized
+  before trusting the effective-mass determinant.
+- **`calculation='bands'`.** Use `calculation='nscf'` for the converter so the
+  Fermi/HOMO-LUMO record is present; a `bands` output without that record is
+  rejected explicitly.
+- **Documentation vs. upstream inputs.** The corrected `n_h`/mobility and
+  Seebeck signs and the new `tf-eph`/`imp` dielectric-line requirement differ
+  from older upstream examples; update any legacy analysis scripts that
+  assumed signed negative hole densities or opposite Seebeck signs.

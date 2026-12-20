@@ -6,6 +6,28 @@
 ! or http://www.gnu.org/copyleft/gpl.txt .
 !
 !--------------------------------------------------------------------
+! frohlich: QE dynmat-derived driver for the polar Frohlich vertex.
+!
+! In the EPIC STAR workflow this utility is only needed for polar materials
+! (for example GaAs).  Given the Gamma-point dynamical matrix and Born
+! effective charges/dielectric tensor from ph.x, it applies the acoustic sum
+! rule and non-analytical correction, diagonalizes the dynamical matrix, and
+! angularly averages the long-range Frohlich vertex over q directions with
+! Simpson integration.  It writes prefix.dyn1.froh (or fildyn.froh), which
+! tau.epic.x reads when a Frohlich correction is requested.
+!
+! Output .froh records: mode index, frequency (cm^-1), |q|^2|g^L|^2
+! (eV^2 Ang^-2), and a THz linewidth/rate; the final lines contain the
+! sign 'eps_r' and the spherical-averaged dielectric constant.  Nonpolar
+! systems such as SiGe do not need this correction (leave line 8 of the
+! tau.epic.x input blank).
+!
+! QE 8 port notes:
+!   * atm is dimensioned length 6 to match the current QE dynamical-matrix
+!     API (upstream QE 6.3 used length 3).
+!   * The Intel/NVHPC/OpenMP build is inherited from dm-qe; the routine is
+!     a small serial post-processing tool and does not call MPI.
+!--------------------------------------------------------------------
 program frohlich
 !--------------------------------------------------------------------
 !
@@ -404,6 +426,11 @@ program frohlich
 end program frohlich
 !
 !----------------------------------------------------------------------
+! polar_mode_vertex_samp: compute the mode-resolved long-range Frohlich
+! vertex |q|^2 |g^L|^2 using mode effective charges and the angularly
+! averaged inverse dielectric dyadic.  Inputs use QE Rydberg/atomic units;
+! q2gl2 is accumulated before the outer spherical average.
+!----------------------------------------------------------------------
 subroutine polar_mode_vertex_samp( nat, inveps, z, zstar, w2, omega, q2gl2)
   !----------------------------------------------------------------------
 
@@ -484,6 +511,10 @@ subroutine polar_mode_vertex_samp( nat, inveps, z, zstar, w2, omega, q2gl2)
   END DO
   
 end subroutine polar_mode_vertex_samp
+!----------------------------------------------------------------------
+! polar_mode_vertex_prt: print the mode effective charges and long-range
+! Frohlich vertex for a specified q direction; this is the diagnostic
+! counterpart of polar_mode_vertex_samp when q is not the angular average.
 !----------------------------------------------------------------------
 subroutine polar_mode_vertex_prt( nat, inveps, z, zstar, w2, omega)
   !----------------------------------------------------------------------
@@ -585,6 +616,10 @@ subroutine polar_mode_vertex_prt( nat, inveps, z, zstar, w2, omega)
 end subroutine polar_mode_vertex_prt
 !-----------------------------------------------------------------------
 SUBROUTINE simp2(nlead, mesh1, mesh2, func, dx, dy, asum)
+  !-----------------------------------------------------------------------
+  ! simp2: two-dimensional Simpson integration over an odd-by-odd angular
+  ! mesh.  func is sampled on (mesh1,mesh2); dx and dy are the theta/phi
+  ! spacings.  The caller ensures nmesh is odd in the main program.
   !-----------------------------------------------------------------------
   !
   !     simpson's rule integration. 
