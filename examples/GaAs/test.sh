@@ -60,7 +60,8 @@ ln -fs ./GaAs-boltz/GaAs.sigxx    ./GaAs.sigxx
 ln -fs ./GaAs-boltz/GaAs.transdos ./GaAs.transdos
 
 # Step 7.2: generalized Eliashberg function
-"$QE_BIN/epic.x" < epic.in > epic.out 2>> test.err
+# epic.x is one process; its energy loop is OpenMP-parallel.
+OMP_NUM_THREADS="${EPIC_THREADS:-$(nproc)}" "$QE_BIN/epic.x" < epic.in > epic.out 2>> test.err
 
 # Step 8: transport properties including the polar correction
 "$QE_BIN/tau.epic.x" < tau.in > tau.out 2>> test.err

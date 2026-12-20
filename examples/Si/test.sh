@@ -6,7 +6,8 @@
 #   SCRIPT_BIN=/path/to/EPICSTAR/examples/script ./test.sh
 #
 # Optional environment variables:
-#   MPIRUN, NP, OMP_NUM_THREADS, CUDA_VISIBLE_DEVICES
+#   MPIRUN, NP, OMP_NUM_THREADS, CUDA_VISIBLE_DEVICES,
+#   EPIC_THREADS (OpenMP threads for the serial-process epic.x; default nproc)
 #
 # The small input grids are demonstration/test settings, not production
 # converged parameters. See ../../docs/WORKFLOW.md before increasing grids.
@@ -59,7 +60,7 @@ ln -fs ./Si-boltz/Si.sigxx    ./Si.sigxx
 ln -fs ./Si-boltz/Si.transdos ./Si.transdos
 
 # Step 7.2: generalized Eliashberg function
-"$QE_BIN/epic.x" < epic.in > epic.out 2>> test.err
+OMP_NUM_THREADS="${EPIC_THREADS:-$(nproc)}" "$QE_BIN/epic.x" < epic.in > epic.out 2>> test.err
 
 # Step 8: transport properties
 "$QE_BIN/tau.epic.x" < tau.in > tau.out 2>> test.err

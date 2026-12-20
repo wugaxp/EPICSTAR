@@ -49,4 +49,5 @@ apply_patch "$OVERLAY/PHonon/PH/phq_readin.patch"
 apply_patch "$OVERLAY/install/makedeps.patch"
 
 echo "overlay applied to $QE_DIR"
-echo "next: make -C \"$QE_DIR/PHonon/PH\" epic.x tau.epic.x frohlich.x ph.x"
+# makedeps.patch only takes effect after "make depend" regenerates make.depend.
+echo "next: make -C \"$QE_DIR\" depend && make -C \"$QE_DIR/PHonon/PH\" epic.x tau.epic.x frohlich.x ph.x"

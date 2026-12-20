@@ -1,6 +1,18 @@
 --- a/src/BoltzTraP.F90
 +++ b/src/BoltzTraP.F90
-@@ -279,7 +279,7 @@
+@@ -36,6 +36,11 @@
+   type(bs_type)            :: phonbs
+   type(bs_type)            :: projbs
+   type(vv_type)            :: vv
++  ! Lifetime-fit coefficients passed to dos/phonondrag: lifetbs%engre when a
++  ! lifetime file is read (tauinput), otherwise a valid placeholder (the
++  ! argument is not referenced then; passing the unassociated lifetbs%engre
++  ! is invalid Fortran and fails with modern compilers/runtime checks).
++  REAL(8), POINTER         :: taucoef(:,:)
+ 
+   CHARACTER(80)            :: deffn, errfn
+   CHARACTER(80)            :: fradix
+@@ -279,7 +284,7 @@
       icut12=0;icut22=0
       ! NB : for the moment do not allow lifetimes for phonons: should add 2x lifetimes files, and at least check that grids correspond:
       !  tau grid is = to electron bs grid, but not necessarily phon grid.
@@ -9,30 +21,34 @@
  &       un_phdos, un_phdosxy, un_phdosxyz, un_v2dos, un_doscurv, un_dosmm1)
    ENDIF
  
-@@ -295,7 +295,7 @@
+@@ -295,7 +300,9 @@
         call dosvv(cell,bs,vv,spinorbit,egap,icut12,icut22,un_dos,un_dosxy,un_dosxyz)
       else
         write (6,*) 'Calling DOS'
 -       CALL dos(cell,bs,spinorbit,egap,icut12,icut22,lifetbs%engre,tauinput, &
-+       CALL dos(cell,bs,spinorbit,egap,icut12,icut22,bs%engre,tauinput, &
++       taucoef => bs%engre
++       IF (tauinput) taucoef => lifetbs%engre
++       CALL dos(cell,bs,spinorbit,egap,icut12,icut22,taucoef,tauinput, &
  &               un_dos, un_dosxy, un_dosxyz, un_v2dos, un_doscurv, un_dosmm1)
  
  ! loop over all files of projections
-@@ -313,7 +313,7 @@
+@@ -313,7 +320,7 @@
           ALLOCATE(projbs%engre(projbs%nwave,projbs%icut1:projbs%icut2))
           CALL fite4(cell, projbs)
           call out_engre(un_projengre, egap, projbs)
 -         CALL dos(cell,bs,spinorbit,egap,icut12,icut22,lifetbs%engre,tauinput, &
-+         CALL dos(cell,bs,spinorbit,egap,icut12,icut22,bs%engre,tauinput, &
++         CALL dos(cell,bs,spinorbit,egap,icut12,icut22,taucoef,tauinput, &
  &             un_dos, un_dosxy, un_dosxyz, un_v2dos, un_doscurv, un_dosmm1, &
  &             projbs%engre, un_dosproj(iproj))
           call destroy_bandstructure (projbs)
-@@ -342,7 +342,7 @@
+@@ -342,7 +349,9 @@
       call boseintegrals(cell, fradix, un_phdos, un_phdosxy, un_phdosxyz)
    ELSE IF(modus2=='DRAG') THEN
       write (6,*) 'calling phonon drag routine'
 -     call phonondrag(cell, bs, phonbs, spinorbit, vbm, cbm, fradix, lifetbs%engre,&
-+     call phonondrag(cell, bs, phonbs, spinorbit, vbm, cbm, fradix, bs%engre,&
++     taucoef => bs%engre
++     IF (tauinput) taucoef => lifetbs%engre
++     call phonondrag(cell, bs, phonbs, spinorbit, vbm, cbm, fradix, taucoef,&
         &  tauinput, un_dos, un_dosxy, un_dosphdrag)
    ENDIF
  

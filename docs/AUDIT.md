@@ -127,6 +127,37 @@ expected for quantities affected by the corrected physics:
   window and impurity factor. The full comparison values are in the
   benchmark output logs generated during validation.
 
+## 2b. Second audit (round 2, 2026-12-20)
+
+Independent re-review of all sources (`epic.f90`, `tau.epic.f90`,
+`qe2boltz-epic.py`, BoltzTraP patches, overlay scripts), with numpy
+re-implementations of the paper equations and benchmark re-runs.
+
+| Severity | Finding | Fix / evidence |
+|---|---|---|
+| Medium | `qe2boltz-epic.py` ignored QE's per-operation `Time Reversal` flags. In magnetic noncollinear runs an operation with `t_rev=1` maps k -> -S k and global k -> -k is absent; the old expansion assigned eigenvalues of non-equivalent k points (and `--no-time-reversal` left points missing). | Parse `t_rev`, detect magnetic runs, map k -> -S k for `t_rev=1`, drop global -k images. Magnetic GaAs 4^3 test: 64/64 points, 0 overlaps (old: 26 overlaps with TR, 8 missing without). |
+| Medium | Band lines with eigenvalues <= -100 eV (QE `8F9.4` fields touching, `-105.1234-100.5000`) were dropped, aborting deep-semicore runs; `*****` overflow was not reported. | Parse numbers by regex; explicit error on `*`. Benchmark `.energy` files byte-identical. |
+| Medium | `boltztrap-1.2.5-modern.patch` passed `bs%engre` instead of `lifetbs%engre` also when a lifetime file is read (`tauinput`), silently replacing tau(k) by E(k). Not on the EPIC path. | Pass a pointer that is `lifetbs%engre` when `tauinput`, else `bs%engre`. Si benchmark `.transdos/.sigxx/.curv` match the reference to <= 1.7e-7 relative. |
+| Low | `epic.x` did not pass the `t_rev` flags read from `epa.k` to `symdynph_gq_new`, which reads them from `symm_base` (all 0 in `epic.x`). Only magnetic systems affected. | Copy into `symm_base%t_rev` per q. |
+| Low | `tau.epic.x` transport window extended one energy step beyond the last `epic.g2` row: that point got Frohlich/impurity but no phonon rate (tau spike x7 GaAs, x14000 Si at the window end). | Window ends at `nev-1`/`nec-1` steps. End-point tau ratios now 0.99 (Si, GaAs); interior mobilities unchanged (Si 0.1443/0.09342, GaAs h 0.02742). |
+| Low | CRTA sigma/mobility/PF/kappa are per unit tau but were labelled in SI units. | Headers state "per unit tau". |
+| Low | Mobility/Seebeck NaN when a carrier density or conductivity is exactly zero (low T). | Zero guards; singular-tensor guard in `matinv2/3`. 20 K scan: no NaN. |
+| Low | `.froh` without `prefix.epic.invq2` double-counted the LO long-range part silently. | Stop with an error. |
+| Low | Fixed-doping bisection with a zero target ran all 500 steps. | Also stop on mu convergence; warn if not converged. |
+| Low | `epic.x` valence `nde` used `int(dEmax/de)` with negative `de` (two steps less margin). | Use `abs(de)`; `ndemax` unchanged for equal steps. |
+| Low | k-index `*****` (>99999 k points) not parsed; apply script omitted `make depend`; docs lacked the NSCF-grid divisibility rule. | Fixed / documented. |
+
+Verified correct in round 2: EPIC 1/tau (2394 entries), Brooks-Herring
+rates (400), Thomas-Fermi lengths, Frohlich closed form, n_e/n_h, CRTA
+sigma and S, all against numpy to <= 5e-8 relative; converter output
+byte-identical to upstream on both benchmarks; star expansion exact against
+`nosym` full-grid NSCF for Si, GaAs and noncollinear Si.
+
+Inherited model choice, not changed: the Frohlich rate uses the effective
+mass at the final state E +- hbar*omega, whereas paper Eq. (9) is written
+with m_b(E); the difference is +5% to -3% for GaAs 0.02-0.3 eV above the
+CBM.  Irrelevant for non-polar SiGe.
+
 ## 3. Remaining performance bottlenecks and recommendations
 
 These are measured or directly evident from the current implementation; they
@@ -138,8 +169,10 @@ informed.
    call `symdyn_munu_new` per energy pair still run on the CPU. Scaling is
    roughly `O(Nq * NE * Nomega * Nk_irr * Nbnd^2 * Nph^2)`. A practical
    Gaussian cutoff (instead of the current 10-sigma/`>0` selection), sparse
-   lists of nonzero Gaussian weights, batching the mode contractions, and a
-   GPU/OpenMP reduction of this loop would be the largest speedup.
+   lists of nonzero Gaussian weights, and batching the mode contractions
+   (the jsub/isub/ik sum is a real-weight x complex-table product that maps
+   onto one GEMM per energy row) are the remaining speedups.  Round 2 made
+   the energy-row loop OpenMP-parallel (bitwise identical results).
 2. **OpenACC table transfers and allocation churn.** `el_ph_abs` is allocated
    and copied per q/window; `el_ph_mat` is copied in full even when only a
    subband slice is needed. For large grids (`nbands ~ 20`, `nksqtot ~ 1331`,
@@ -159,11 +192,12 @@ informed.
    simultaneously even though each mu sample is independent; streaming one
    mu at a time would reduce memory and improve cache reuse. List-directed
    reads of large `epic.g2`/`epic.invq2` tables are also a setup cost.
-5. **`tau.epic.x` scattering loops.** The current loop order repeatedly
-   strides through `gavg(nu,j,ii)` and `invtau(nu,i,m)`; making `j` the
-   contiguous inner dimension or accumulating a local scalar per `(nu,i,m)`
-   would improve vectorization. This is secondary to its already modest
-   runtime on benchmark grids.
+5. **`tau.epic.x` memory per chemical potential.** `nu` is already the
+   contiguous index of `gavg` and `invtau`.  The real cost is that ~19
+   nlines-sized arrays are kept for every mu point (peak 81/267/1013 MB at
+   nmu = 50/200/800; runtime < 1 s).  Looping mu outermost with per-mu
+   scratch, and computing the mu-independent Bose part once, would remove
+   the nmu growth.  Irrelevant for fixed-doping runs (nmu = 1).
 6. **Serial post-processing.** `tau.epic.x` and `frohlich.x` are serial and
    do not use MPI; `frohlich.x` should not be launched with multiple ranks
    because all ranks would write the same `.froh` file.
@@ -177,9 +211,11 @@ informed.
   Converter SOC/noncollinear handling and `epic.x`/`tau.epic.x` `nspin=4`
   paths are implemented and smoke/coverage-tested; the current Si scalar
   smoke did not exercise a full SOC DFPT calculation.
-- **Magnetic time reversal.** `--epa-eig` expands `k -> -k` by default for
-  non-magnetic systems; for magnetic systems use `--no-time-reversal` and
-  verify k-point matching.
+- **Magnetic time reversal.** `--epa-eig` expands `k -> -k` for non-magnetic
+  systems and uses QE's per-operation `t_rev` flags for magnetic ones
+  (detected automatically).  Collinear magnetic LSDA is still merged into one
+  sorted `.energyso` for BoltzTraP; separate per-spin BoltzTraP runs are
+  safer there.
 - **LSDA external eigenvalues.** `--epa-eig` rejects collinear LSDA because
   the single-file external format does not represent two spin channels.
 - **CRTA input.** CRTA requires the `.epic.g2` header for VBM/CBM edges and

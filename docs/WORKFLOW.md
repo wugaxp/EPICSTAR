@@ -93,7 +93,11 @@ A representative production plan for Si/SiGe is:
   SCF/DFPT/EPA stages.
 - Dense **NSCF k-grid**: use a converged dense mesh (for production Si/SiGe,
   e.g. 20x20x20-24x24x24 or finer) for the BoltzTraP transport distribution
-  and for the optional external `r2SCAN` eigenvalues.
+  and for the optional external `r2SCAN` eigenvalues.  With external
+  eigenvalues the grid must contain every `ph.x` k and k+q point: each N_i
+  must be a multiple of nq_i and of nk_i (unshifted) or 2*nk_i (shifted,
+  k_i=1).  Example: the shipped Si `ph.elph.in` (nk=4, k1=1) uses
+  k=(1/8,1/8,1/8), which lies on 24^3 but not on 20^3.
 - Energy broadening in `epic.in`: the examples use an electronic Gaussian
   width of 0.2 eV and a phonon width of 0.005 eV; converge these for the
   target material.
@@ -206,8 +210,11 @@ NSCF/SCF requirements for the conversion:
   expands the irreducible k list over the crystal point group and its
   time-reversed images (important for non-centrosymmetric crystals such as
   GaAs).
-- For a magnetically ordered calculation, pass `--no-time-reversal` to the
-  converter because E(k) and E(-k) need not be equal.
+- Magnetically ordered calculations are detected automatically: QE then
+  prints a `Time Reversal 0|1` flag per operation, an operation with
+  `t_rev=1` maps k -> -S k, and no global -k images are added (E(k) and
+  E(-k) need not be equal).  `--no-time-reversal` only suppresses the
+  global -k images of a non-magnetic run.
 
 ### Step 6 - Convert the NSCF output
 
@@ -334,7 +341,15 @@ Several things in this input changed or are easy to overlook:
   constant from the `.froh` file is used after it is read.
 - In CRTA mode no scattering-rate arrays exist, so `tau.dat` and
   `invtau.dat` are not emitted. The `.epic.g2` header is still read for the
-  VBM/CBM band edges.
+  VBM/CBM band edges.  CRTA sigma, mobility, PF and kappa_e are per unit
+  relaxation time (multiply by tau in s); the Seebeck coefficient is
+  tau-independent.
+- The transport window ends at the last tabulated `epic.x` energy
+  (`nev-1`/`nec-1` steps from the band edge); choose `N_v`, `N_c` in
+  `epic.in` so the window covers several k_BT plus the Fermi-level range.
+- A `.froh` file requires `prefix.epic.invq2` (written by `epic.x`), which
+  removes the long-range LO part from g2 before the analytic Frohlich term is
+  added; `tau.epic.x` stops if it is missing.
 
 Run:
 
@@ -384,8 +399,9 @@ calculation requires implementing meta-GGA DFPT in QE itself.
    `--soc` can force spinor handling if a custom output lacks the marker.
 4. Set `gs=1` in `tau.epic.x` input.
 5. For non-magnetic SOC, time-reversed star expansion is valid; for magnetic
-   SOC runs use `--no-time-reversal` and verify the k-point matching against
-   the actual `epa.k` file.
+   SOC runs the converter uses QE's per-operation `t_rev` flags (no option
+   needed) and `epic.x` passes the `t_rev` flags from `epa.k` to the
+   symmetrization.  Verify the k-point matching against the actual `epa.k`.
 
 ## 6. Output files and conventions
 
@@ -440,12 +456,13 @@ machine uses this path.
 
 The two independent table builds (electronic Gaussian table and
 `el_ph_abs`) have OpenACC regions when compiled with `-acc`. The dominant
-scattering reduction remains on the host because it calls
-`symdyn_munu_new` per energy pair. On a small Si smoke grid, the CPU
-reference took about 0.9 s while the OpenACC binary took about 1.8 s
-(including accelerator setup), with a maximum numerical difference of
-`2e-14`; the offload is intended for larger table builds, and should be
-profiled for the actual k/q/band sizes. The current dominant cost scales as
+scattering reduction runs on the host because it calls `symdyn_munu_new`
+per energy pair; it is OpenMP-parallel over the valence/conduction energy
+grid (each thread owns whole energy rows, so the result is bitwise identical
+to one thread).  `epic.x` is a single process: run it with
+`OMP_NUM_THREADS` set to the free cores (e.g. 44 here) rather than under
+`mpirun`.  On a small Si smoke grid the OpenACC table build gives no
+speedup because of accelerator setup.  The dominant cost scales as
 
 \[
 O(N_q N_E N_\omega N_k^{irr} N_{\rm bnd}^2 N_{\rm ph}^2)

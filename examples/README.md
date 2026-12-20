@@ -18,7 +18,8 @@ export BOLTZ_BIN=/path/to/boltztrap-1.2.5/src
 export SCRIPT_BIN=/path/to/EPICSTAR/examples/script
 export MPIRUN=mpirun       # or the NVIDIA MPI launcher on this machine
 export NP=2
-export OMP_NUM_THREADS=1
+export OMP_NUM_THREADS=1   # pw.x/ph.x ranks
+export EPIC_THREADS=44     # OpenMP threads for epic.x (default: nproc)
 ./examples/Si/test.sh
 ```
 

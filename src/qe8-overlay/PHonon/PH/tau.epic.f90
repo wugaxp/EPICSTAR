@@ -118,6 +118,7 @@
     character (len=100)                     :: prefix,frohname, dummyc
     character (len=50)                      :: outfmt
     character (len=50)                      :: epic_type
+    character (len=48)                      :: tau_note
     real(dp)                                :: tmp, factor
     real(dp)                                :: gs, temp, temp1, invT, beta, volume
     real(dp)                                :: mu1, mu2, dmu, scissor
@@ -218,6 +219,10 @@
     else
        stop 'wrong epic_type'
     endif
+    ! CRTA uses tdf = sigxx (BoltzTraP sigma/tau): sigma, mobility, PF and
+    ! kappa_e are then per unit relaxation time; Seebeck is tau-independent.
+    tau_note = ''
+    if (crta) tau_note = ' per unit tau (multiply by tau in s)'
 
     if (lfroh .and. crta) then
        stop 'Frohlich correction is not available in CRTA mode'
@@ -430,8 +435,9 @@
       if (dev > 0.d0) stop 'wrong bin size for valence band'
       read(file_unit,*) ec, dec, nec, ndec
       if (dec < 0.d0) stop 'wrong bin size for conduction band'
-      enmin = max(ev+dev*dble(nev), en(1))
-      enmax = min(ec+dec*dble(nec), en(nlines))
+      ! The last tabulated epic.x energy is nev-1 (nec-1) steps from the edge.
+      enmin = max(ev+dev*dble(nev-1), en(1))
+      enmax = min(ec+dec*dble(nec-1), en(nlines))
       Eg    = (ev + ec) / two
       close(file_unit)
     end if
@@ -453,8 +459,10 @@
          write(6,*) 'wrong bin size for conduction band'
       endif
 
-      enmin = max(ev+dev*dble(nev), en(1))
-      enmax = min(ec+dec*dble(nec), en(nlines))
+      ! The last tabulated epic.x energy is nev-1 (nec-1) steps from the edge;
+      ! one step further would get Frohlich/impurity but no phonon rate.
+      enmin = max(ev+dev*dble(nev-1), en(1))
+      enmax = min(ec+dec*dble(nec-1), en(nlines))
       Eg    = (ev + ec) / two
 
       ndemax  = max(abs(ndev), abs(ndec))
@@ -529,12 +537,19 @@
                gavg_lr_c(:,jj,ii) = gavg_tmp(:)
             end do
          end do
+         close(file_unit)
+         write(6,*) "epic.invq2 file read"
       end if
-      close(file_unit)
-      write(6,*) "epic.invq2 file read"
     end if
 
     if (lfroh .and. epic) then
+      ! The analytic Frohlich term replaces the long-range LO part of g2,
+      ! which is subtracted using prefix.epic.invq2.  Without that file the
+      ! LO coupling would be counted twice.
+      if (.not. rm_lr) then
+         write(0,*) 'Frohlich correction requires ', trim(prefix)//'epic.invq2'
+         stop 1
+      end if
       write(6,*) 'Frohlich correction included'
       file_unit = 103
       open(file_unit,file=trim(frohname),form='formatted',&
@@ -664,12 +679,16 @@
           end do
           ntot(1) = ntot(1) / volume * de_dos
           if (abs(n_carrier - ntot(1)) <= 1.d-6*abs(n_carrier) + 1.d-12) exit
+          ! A zero (intrinsic) target cannot meet the relative tolerance;
+          ! stop once mu itself is converged.
+          if (abs(mu2 - mu1) <= 1.d-12) exit
           if (n_carrier - ntot(1) > zero) then
              mu1 = mu(1)
           else
              mu2 = mu(1)
           end if
        end do
+       if (m > 500) write(0,*) 'warning: fixed-doping bisection not converged after 500 steps'
     end if
     write(6,*) "calculating Fermi and Bose functions"
     do m = 1, nmu
@@ -1076,9 +1095,11 @@
     do m = 1, nmu
        do v = 1, nd
           do u = 1, nd
-             mob  (u,v,m) = sigma  (u,v,m) / ntot(m) / electron_si
-             mob_e(u,v,m) = sigma_e(u,v,m) / n_e (m) / electron_si
-             mob_h(u,v,m) = sigma_h(u,v,m) / n_h (m) / electron_si
+             ! A carrier density can underflow to exactly zero at low T;
+             ! report zero mobility instead of NaN in that case.
+             if (ntot(m) > zero) mob  (u,v,m) = sigma  (u,v,m) / ntot(m) / electron_si
+             if (n_e (m) > zero) mob_e(u,v,m) = sigma_e(u,v,m) / n_e (m) / electron_si
+             if (n_h (m) > zero) mob_h(u,v,m) = sigma_h(u,v,m) / n_h (m) / electron_si
           end do
        end do
     end do
@@ -1087,13 +1108,18 @@
 
     if (nd .EQ. 1) then
        do m = 1, nmu
-          S    (1,1,m)   = sigS(1,1,m) / sigma(1,1,m)
+          ! sigma can be exactly zero for one carrier type at low T; keep
+          ! S = 0 there instead of 0/0.
+          S    (1,1,m)   = zero
+          if (sigma(1,1,m) /= zero) S(1,1,m) = sigS(1,1,m) / sigma(1,1,m)
           PF   (1,1,m)   = sigS(1,1,m) * S    (1,1,m)
           kappa(1,1,m)   = bigK(1,1,m) - PF   (1,1,m) * temp
-          S_e    (1,1,m) = sigS_e(1,1,m) / sigma_e(1,1,m)
+          S_e    (1,1,m) = zero
+          if (sigma_e(1,1,m) /= zero) S_e(1,1,m) = sigS_e(1,1,m) / sigma_e(1,1,m)
           PF_e   (1,1,m) = sigS_e(1,1,m) * S_e    (1,1,m)
           kappa_e(1,1,m) = bigK_e(1,1,m) - PF_e   (1,1,m) * temp
-          S_h    (1,1,m) = sigS_h(1,1,m) / sigma_h(1,1,m)
+          S_h    (1,1,m) = zero
+          if (sigma_h(1,1,m) /= zero) S_h(1,1,m) = sigS_h(1,1,m) / sigma_h(1,1,m)
           PF_h   (1,1,m) = sigS_h(1,1,m) * S_h    (1,1,m)
           kappa_h(1,1,m) = bigK_h(1,1,m) - PF_h   (1,1,m) * temp
        end do
@@ -1184,7 +1210,7 @@
     file_unit=205
     open(file_unit,file=trim(prefix)//'sigma.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#conductivity in S.m^{-1}"
+    write(file_unit,'(2A)') "#conductivity in S.m^{-1}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "sigma_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1233,7 +1259,7 @@
     file_unit=207
     open(file_unit,file=trim(prefix)//'PF.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#Power factor in W.m^{-1}.K^{-2}"
+    write(file_unit,'(2A)') "#Power factor in W.m^{-1}.K^{-2}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "PF_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1257,7 +1283,7 @@
     file_unit=208
     open(file_unit,file=trim(prefix)//'mobility.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#mobility in m^2.V^{-1}.s^{-1}"
+    write(file_unit,'(2A)') "#mobility in m^2.V^{-1}.s^{-1}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "mob_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1281,7 +1307,7 @@
     file_unit=209
     open(file_unit,file=trim(prefix)//'kappa.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#electron thermal conductivity in W.m^{-1}.K^{-1}"
+    write(file_unit,'(2A)') "#electron thermal conductivity in W.m^{-1}.K^{-1}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "kappa_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1306,7 +1332,7 @@
     file_unit=205
     open(file_unit,file=trim(prefix)//'h.sigma.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#hole-only conductivity in S.m^{-1}"
+    write(file_unit,'(2A)') "#hole-only conductivity in S.m^{-1}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "sigma_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1355,7 +1381,7 @@
     file_unit=207
     open(file_unit,file=trim(prefix)//'h.PF.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#hole-only Power factor in W.m^{-1}.K^{-2}"
+    write(file_unit,'(2A)') "#hole-only Power factor in W.m^{-1}.K^{-2}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "PF_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1379,7 +1405,7 @@
     file_unit=208
     open(file_unit,file=trim(prefix)//'h.mobility.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#hole-only mobility in m^2.V^{-1}.s^{-1}"
+    write(file_unit,'(2A)') "#hole-only mobility in m^2.V^{-1}.s^{-1}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "mob_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1403,7 +1429,7 @@
     file_unit=209
     open(file_unit,file=trim(prefix)//'h.kappa.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#hole-only electron thermal conductivity in W.m^{-1}.K^{-1}"
+    write(file_unit,'(2A)') "#hole-only electron thermal conductivity in W.m^{-1}.K^{-1}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "kappa_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1428,7 +1454,7 @@
     file_unit=205
     open(file_unit,file=trim(prefix)//'e.sigma.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#electron-only conductivity in S.m^{-1}"
+    write(file_unit,'(2A)') "#electron-only conductivity in S.m^{-1}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "sigma_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1477,7 +1503,7 @@
     file_unit=207
     open(file_unit,file=trim(prefix)//'e.PF.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#electron-only Power factor in W.m^{-1}.K^{-2}"
+    write(file_unit,'(2A)') "#electron-only Power factor in W.m^{-1}.K^{-2}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "PF_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1501,7 +1527,7 @@
     file_unit=208
     open(file_unit,file=trim(prefix)//'e.mobility.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#electron-only mobility in m^2.V^{-1}.s^{-1}"
+    write(file_unit,'(2A)') "#electron-only mobility in m^2.V^{-1}.s^{-1}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "mob_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1525,7 +1551,7 @@
     file_unit=209
     open(file_unit,file=trim(prefix)//'e.kappa.dat',form='formatted',&
          status='unknown',err=101)
-    write(file_unit,'(A)') "#electron-only electron thermal conductivity in W.m^{-1}.K^{-1}"
+    write(file_unit,'(2A)') "#electron-only electron thermal conductivity in W.m^{-1}.K^{-1}", trim(tau_note)
     if (nd .EQ. 1) then
        write(file_unit,'("#",3A16)') "mu (eV)", "n_tot (m^{-3})", "kappa_xx"
        outfmt = '(" ",f16.8,2e12.4)'
@@ -1664,8 +1690,14 @@
       real(dp)             :: B(2,2)   !! Inverse matrix
       real(dp)             :: detinv
   
-      ! Calculate the inverse determinant of the matrix
-      detinv = 1/(A(1,1)*A(2,2) - A(1,2)*A(2,1))
+      ! Calculate the inverse determinant of the matrix; a singular tensor
+      ! (no carriers of this type) returns B = 0 so S = PF = 0, not NaN.
+      detinv = A(1,1)*A(2,2) - A(1,2)*A(2,1)
+      if (detinv == 0.0_dp) then
+         B = 0.0_dp
+         return
+      end if
+      detinv = 1/detinv
   
       ! Calculate the inverse of the matrix
       B(1,1) = +detinv * A(2,2)
@@ -1683,9 +1715,15 @@
       real(dp)             :: detinv
   
       ! Calculate the inverse determinant of the matrix
-      detinv = 1/(A(1,1)*A(2,2)*A(3,3) - A(1,1)*A(2,3)*A(3,2)&
-                - A(1,2)*A(2,1)*A(3,3) + A(1,2)*A(2,3)*A(3,1)&
-                + A(1,3)*A(2,1)*A(3,2) - A(1,3)*A(2,2)*A(3,1))
+      detinv = A(1,1)*A(2,2)*A(3,3) - A(1,1)*A(2,3)*A(3,2)&
+             - A(1,2)*A(2,1)*A(3,3) + A(1,2)*A(2,3)*A(3,1)&
+             + A(1,3)*A(2,1)*A(3,2) - A(1,3)*A(2,2)*A(3,1)
+      ! Singular tensor (no carriers of this type): return B = 0.
+      if (detinv == 0.0_dp) then
+         B = 0.0_dp
+         return
+      end if
+      detinv = 1/detinv
   
       ! Calculate the inverse of the matrix
       B(1,1) = +detinv * (A(2,2)*A(3,3) - A(2,3)*A(3,2))

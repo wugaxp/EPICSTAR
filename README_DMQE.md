@@ -75,8 +75,10 @@ make -C src FC=gfortran \
   LIBS="-L/opt/intel/oneapi/mkl/latest/lib -lmkl_intel_lp64 -lmkl_sequential -lmkl_core"
 ```
 
-The second patch replaces uninitialized `lifetbs%engre` references with the
-phonon/electron band-structure grids. Use the MKL libraries or system
+The second patch stops passing the unassociated `lifetbs%engre` pointer to
+`dos`/`phonondrag` when no lifetime file is read (invalid Fortran that
+modern compilers reject); when a lifetime file is supplied (`tauinput`) the
+lifetime coefficients are still passed. Use the MKL libraries or system
 LAPACK/BLAS to match your environment.
 
 ## Calculation workflow
@@ -115,8 +117,11 @@ the condensed sequence is:
    in crystal coordinates and energies in eV. The converter writes all bands
    (so `epic.in` band indices continue to match `epa.k`), expands the QE
    irreducible NSCF k list over the spatial point group, and by default also
-   over time-reversed images (`--no-time-reversal` disables this for magnetic
-   systems). Leave line 7 blank to use `epa.k` eigenvalues directly.
+   over time-reversed images. Magnetic runs are detected from QE's
+   per-operation `Time Reversal` flags (`t_rev=1` maps k -> -S k, no global
+   -k images). The dense NSCF grid must contain every `ph.x` k and k+q point:
+   each N_i must be a multiple of nq_i and of nk_i (unshifted) or 2*nk_i
+   (shifted, k_i=1). Leave line 7 blank to use `epa.k` eigenvalues directly.
 8. **`tau.epic.x`:** use the normal input. Line 2 is the spin degeneracy
    (`2` scalar; `1` LSDA or noncollinear/SOC). Line 5 is `nmu [n_carrier]`
    where the optional carrier density is signed (positive n-type, negative
@@ -155,11 +160,10 @@ the condensed sequence is:
   with `CUDA_VISIBLE_DEVICES` and your MPI binding options.
 - `epic.f90` includes OpenACC offload regions for the Gaussian table and
   `el_ph_abs` matrix table when compiled with `-acc`. The dominant scattering
-  reduction remains on the host because it calls `symdyn_munu_new` per energy
-  pair. On the small Si smoke grid the CPU reference took ~0.9 s and the
-  OpenACC binary ~1.8 s (setup/copy overhead), with a maximum numerical
-  difference of `2e-14`. Profile at production sizes before expecting a
-  speedup.
+  reduction runs on the host and is OpenMP-parallel over the energy grid
+  (one process; set `OMP_NUM_THREADS`, e.g. 44 on this machine). The OpenMP
+  result is bitwise identical to the serial one. On the small Si smoke grid
+  the OpenACC table build gives no speedup (setup/copy overhead).
 - `tau.epic.x` and `frohlich.x` are lightweight serial post-processing
   programs and are not MPI/GPU parallelized. See
   [`docs/AUDIT.md`](docs/AUDIT.md) for the measured and algorithmic
@@ -180,8 +184,8 @@ the condensed sequence is:
   explicit error in QE.
 - `epic.x` external eigenvalues require the NSCF k list to cover all
   `epa.k` k/q points after symmetry/time-reversal expansion; use
-  `calculation='nscf'` (`verbosity='high'`) and `--no-time-reversal` only for
-  magnetic runs.
+  `calculation='nscf'` (`verbosity='high'`).
 - `tau.epic.x` CRTA mode requires the `.epic.g2` header for band edges and
-  does not emit `tau.dat`/`invtau.dat`. Full SOC DFPT still requires a
-  fully relativistic pseudopotential and a production test.
+  does not emit `tau.dat`/`invtau.dat`; its sigma, mobility, PF and kappa are
+  per unit relaxation time (the file headers say so). Full SOC DFPT still
+  requires a fully relativistic pseudopotential and a production test.

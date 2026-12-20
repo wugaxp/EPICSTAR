@@ -31,10 +31,22 @@ import numpy as np
 
 rydberg = 13.605691930242389083319508233427
 NUM_RE = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+)(?:[EeDd][-+]?\d+)?|[-+]?\d+(?:[EeDd][-+]?\d+)?")
+# QE prints eigenvalues with FORMAT('  ',8F9.4): values <= -100 eV (or
+# >= 1000 eV) fill the 9-character field and touch their neighbour
+# ("-105.1234-100.5000"), so split on the numbers themselves, not blanks.
+BAND_NUM_RE = re.compile(r"[-+]?\d+\.\d+")
+BAND_LINE_RE = re.compile(r"(?:[-+]?\d+\.\d+\s*)+")
 
 
 def _parse_symmetry_ops(lines, nsym):
-    """Return QE crystallographic symmetry matrices in BoltzTraP order.
+    """Return ``(rot, t_rev)`` for the first ``nsym`` QE symmetry operations.
+
+    ``rot`` holds the crystallographic matrices in BoltzTraP order.
+    ``t_rev`` holds QE's per-operation time-reversal flag (1 when the spatial
+    operation is combined with time reversal in a magnetic noncollinear or
+    collinear-magnetic run).  QE prints a ``Time Reversal <0|1>`` line just
+    before the matrix of each such operation; without those lines all flags
+    are 0.
 
     QE prints each operation as three rows beginning with ``cryst. s(i) =``.
     In QE 8 a row may continue with a fractional-translation column
@@ -44,9 +56,15 @@ def _parse_symmetry_ops(lines, nsym):
     the row-major QE matrix because BoltzTraP stores the columns contiguously.
     """
     idxsym = []
+    t_rev = []
+    pending = 0
     for i, line in enumerate(lines):
-        if re.search(r"cryst\.\s*s\s*\(\s*\d+\s*\)\s*=", line):
+        if line.lstrip().startswith("Time Reversal"):
+            pending = int(line.split()[-1])
+        elif re.search(r"cryst\.\s*s\s*\(\s*\d+\s*\)\s*=", line):
             idxsym.append(i)
+            t_rev.append(pending)
+            pending = 0
     if len(idxsym) < nsym:
         raise ValueError(
             f"Found {len(idxsym)} crystallographic symmetry entries, expected {nsym}; "
@@ -84,7 +102,7 @@ def _parse_symmetry_ops(lines, nsym):
             rows[0][1], rows[1][1], rows[2][1],
             rows[0][2], rows[1][2], rows[2][2],
         ])
-    return rot
+    return rot, t_rev[:nsym]
 
 
 def parse_qe_output(fname_pw: Path):
@@ -94,7 +112,9 @@ def parse_qe_output(fname_pw: Path):
     ``alat``, ``avec`` (Bohr), ``nsym``, ``rot`` (BoltzTraP-ordered 3x3
     symmetry rotations), ``efermi`` (Ry), ``nelec``, ``nkpt``, ``nbnd``,
     ``kpoint`` (crystal coordinates), ``energy`` (Ry, one list per k block),
-    ``spin`` (collinear LSDA), ``soc`` and ``noncolin`` flags.
+    ``spin`` (collinear LSDA), ``soc`` and ``noncolin`` flags, ``t_rev``
+    (per-operation time-reversal flags) and ``magnetic`` (QE printed
+    time-reversal flags, i.e. global k -> -k symmetry is not available).
     """
     lines = fname_pw.read_text(errors="replace").splitlines()
     alat = None
@@ -179,7 +199,8 @@ def parse_qe_output(fname_pw: Path):
             # all consecutive k(...) lines and leave i on the last one.
             j = i + 1
             while j < len(lines):
-                m = re.search(r"k\(\s*\d+\s*\)\s*=\s*\((.*?)\)", lines[j])
+                # QE prints the index as i5: beyond 99999 it becomes '*****'.
+                m = re.search(r"k\(\s*[\d*]+\s*\)\s*=\s*\((.*?)\)", lines[j])
                 if not m:
                     if kpoint:
                         break
@@ -207,13 +228,14 @@ def parse_qe_output(fname_pw: Path):
                 if ("occupation numbers" in s.lower()
                         or ("k =" in s and ("bands (ev)" in s or "band energies (ev)" in s))):
                     break
-                try:
-                    nums = [float(x.replace("D", "E").replace("d", "e"))
-                            for x in s.split()]
-                except ValueError:
+                if "*" in s:
+                    raise ValueError(
+                        f"overflowed eigenvalue field at output line {j + 1}: {s!r}"
+                    )
+                if not BAND_LINE_RE.fullmatch(s):
                     j += 1
                     continue
-                vals.extend(nums)
+                vals.extend(float(x) for x in BAND_NUM_RE.findall(s))
                 j += 1
             if len(vals) < nbnd:
                 raise ValueError(
@@ -250,12 +272,15 @@ def parse_qe_output(fname_pw: Path):
             "use a calculation='nscf' output with verbosity='high'"
         )
 
-    rot = _parse_symmetry_ops(lines, nsym)
+    rot, t_rev = _parse_symmetry_ops(lines, nsym)
+    magnetic = any(l.lstrip().startswith("Time Reversal") for l in lines)
     return {
         "alat": alat,
         "avec": avec,
         "nsym": nsym,
         "rot": rot,
+        "t_rev": t_rev,
+        "magnetic": magnetic,
         "efermi": efermi_scf,
         "nelec": nelec,
         "nkpt": nkpt,
@@ -288,10 +313,15 @@ def write_epa_eig(path: Path, data, nbnd_exclude: int = 0, include_time_reversal
     the full point-group star (and, by default, its time-reversed images)
     using the crystal rotations parsed from the same QE output before writing
     the file.  This keeps the external-eigenvalue workflow valid with
-    symmetry enabled for non-magnetic systems.  For a ``nosym`` full grid the
-    star is the identity and nothing is duplicated.  In a magnetically
-    ordered calculation use ``--no-time-reversal`` because E(k) and E(-k) need
-    not be equal.
+    symmetry enabled.  For a ``nosym`` full grid the star is the identity and
+    nothing is duplicated.
+
+    Magnetic runs: QE then prints a time-reversal flag per operation and has
+    no global k -> -k symmetry.  An operation with ``t_rev=1`` maps
+    k -> -S k (as in QE's ``kpoint_grid``), one with ``t_rev=0`` maps
+    k -> S k, and the global -k images are not added.  This is detected
+    automatically; ``include_time_reversal=False`` (``--no-time-reversal``)
+    only suppresses the global -k images in a non-magnetic run.
     """
     if data["spin"] and not data["soc"]:
         raise ValueError(
@@ -302,17 +332,20 @@ def write_epa_eig(path: Path, data, nbnd_exclude: int = 0, include_time_reversal
     # Transpose back to obtain the raw QE row-major S; in crystal coordinates
     # the reciprocal-space mapping observed from QE is k' = S @ k.
     sym_ops = [np.asarray(r, dtype=int).reshape(3, 3).T for r in data["rot"]]
+    t_rev = data.get("t_rev") or [0] * len(sym_ops)
+    use_global_tr = include_time_reversal and not data.get("magnetic", False)
     seen = set()
     records = []
     for ik in range(data["nkpt"]):
         k0 = np.asarray(data["kpoint"][ik], dtype=float)
         e = [data["energy"][ik][ib] * rydberg for ib in range(nbnd)]
-        for sym in sym_ops:
-            # QE k-grid reduction uses time reversal (k -> -k) in addition
-            # to the spatial crystal rotations; this matters for
-            # non-centrosymmetric cells.  The two signs coincide for
-            # centrosymmetric SiGe but not for e.g. GaAs.
-            for sign in ((1.0, -1.0) if include_time_reversal else (1.0,)):
+        for sym, tr in zip(sym_ops, t_rev):
+            # Non-magnetic QE k-grid reduction uses time reversal (k -> -k)
+            # in addition to the spatial rotations; this matters for
+            # non-centrosymmetric cells (GaAs), not for centrosymmetric SiGe.
+            # A magnetic t_rev=1 operation maps k -> -S k.
+            s0 = -1.0 if tr else 1.0
+            for sign in ((s0, -s0) if use_global_tr else (s0,)):
                 k = sign * (sym @ k0)
                 k = k - np.floor(k + 0.5)  # wrap to [-1/2, 1/2)
                 # The rounding key only removes exact symmetry duplicates;
@@ -458,7 +491,8 @@ def main(argv=None):
     parser.add_argument(
         "--no-time-reversal",
         action="store_true",
-        help="when expanding --epa-eig stars, omit k -> -k images (use for magnetic runs)",
+        help="when expanding --epa-eig stars, omit global k -> -k images; magnetic "
+             "runs are detected from QE's 'Time Reversal' flags automatically",
     )
     parser.add_argument(
         "--boltz-dir",

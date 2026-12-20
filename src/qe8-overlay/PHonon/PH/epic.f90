@@ -41,10 +41,11 @@
 !   * OpenACC directives (compiled by dm-qe with -acc) offload the two
 !     independent table builds: the electronic Gaussian table and the
 !     el_ph_abs(ipert,jpert,jsub,isub,ik) table.  The dominant scattering
-!     sum remains on the host because it calls symdyn_munu_new for each
-!     energy pair; for small grids the accelerator setup/copy overhead can
-!     outweigh the table-build speedup, so profile a representative size
-!     before deciding whether the OpenACC build is advantageous.
+!     sum stays on the host because it calls symdyn_munu_new for each
+!     energy pair; it is OpenMP-parallel over the energy rows jj (set
+!     OMP_NUM_THREADS; the result is bitwise independent of the thread
+!     count).  For small grids the accelerator setup/copy overhead can
+!     outweigh the table-build speedup.
 !
 ! Original EPIC STAR implementation by Deng Tianqi (2020), adapted to the
 ! dm-qe/QE 8 build in this repository.
@@ -53,6 +54,7 @@
 program epic
   use kinds, only : dp
   use constants, only : ry_to_cmm1, rytoev, degspin, eps8, eps12, tpi, bohr_radius_angs
+  use symm_base, only : t_rev_sym => t_rev
   USE ktetra
   implicit none
 
@@ -221,7 +223,10 @@ program epic
     nsubbnd(ii) = bpair(2, ii) - bpair(1, ii) + 1
   enddo
   do ii = 1, nwin
-    nde(ii)= int(dEmax * rytoev / de(ii)) + 1
+    ! Number of grid steps needed to span the largest phonon energy.  Use
+    ! |de| so the (negative-step) valence window gets the same margin as
+    ! the conduction window; the sign is not used downstream.
+    nde(ii)= int(dEmax * rytoev / abs(de(ii))) + 1
   end do
   ndemax = maxval(abs(nde))
   write(6, '("    ndemax = ",i8)') ndemax
@@ -316,6 +321,10 @@ program epic
     read(uni)
     read(uni)
     read(uni) (t_rev(ii), ii = 1, 48)
+    ! symdynph_gq_new reads time-reversal flags from symm_base, not from
+    ! its argument list; propagate the values stored by ph.x so magnetic
+    ! (t_rev=1) operations are symmetrized correctly.
+    t_rev_sym(1:48) = t_rev(1:48)
     read(uni) ((irt(ii, jj), ii = 1, 48), jj = 1, nat)
     read(uni) ((xk(ii, jj), ii = 1, 3), jj = 1, nkstot)
     read(uni) (wk(ii), ii = 1, nkstot)
@@ -427,7 +436,15 @@ program epic
           enddo
         enddo
         !$acc end data
-        do jj = 1, nemax
+        ! Dominant cost: O(ne * (2*ndemax-1) * nksqtot * nsub^2 * nmodes^2).
+        ! Each jj writes only its own v1/gavg/gavg_lr slice and the summation
+        ! order inside one jj is unchanged, so the OpenMP result is
+        ! bitwise identical to the serial one.
+        !$omp parallel do schedule(dynamic,1) default(shared) &
+        !$omp private(jj, kk, ik, ikk, ikq, isub, jsub, ipert, jpert, ll, mu, vu, &
+        !$omp         weight, weight1, weight2, wmnkq, vtmp1, el_ph_lr, el_ph_sum, &
+        !$omp         factor, gbuf)
+        do jj = 1, ne(ii)
           do kk = max(ndemax+1-jj,1), min(2*ndemax-1,nemax+ndemax)
             el_ph_sum = (0.0d0, 0.0d0)
             el_ph_lr  = 0.d0
@@ -483,7 +500,8 @@ program epic
               end if
             enddo
           enddo ! ndemax
-        enddo ! nemax
+        enddo ! ne(ii)
+        !$omp end parallel do
         deallocate(gauss_ee)
         deallocate(el_ph_abs)
       enddo ! nwin
