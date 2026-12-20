@@ -122,6 +122,22 @@ the condensed sequence is:
    -k images). The dense NSCF grid must contain every `ph.x` k and k+q point:
    each N_i must be a multiple of nq_i and of nk_i (unshifted) or 2*nk_i
    (shifted, k_i=1). Leave line 7 blank to use `epa.k` eigenvalues directly.
+
+   The optional 8th line selects the electronic k-space double-delta
+   integration method: leave it blank (or omit line 8) for the default
+   Gaussian broadening, or put `tetrahedron` (alias `tetra`) for linear
+   tetrahedron integration.  When no external eigenvalue file is used,
+   keep a blank line 7 before `tetrahedron`.  Tetrahedron mode uses QE's
+   `opt_tetra_init` on the uniform k mesh with the q-specific little group;
+   it requires the regular `epa.k` grid/shift, rejects non-collinear
+   magnetic blocks with `nkstot /= 2*nksqtot`, keeps the Gaussian width
+   from line 6 for the phonon-frequency q sum, and ignores the electron
+   Gaussian width.  Linear tetrahedron integration of a gapped band can
+   miss `alpha^2F` between an unsampled band edge and the nearest grid
+   energy (the original EPIC STAR paper therefore kept Gaussian as its
+   production default; see its Supplementary Note 4).  Compare both
+   methods during convergence tests; the tetrahedron branch is
+   OpenMP-parallel over tetrahedra with thread-local buffers.
 8. **`tau.epic.x`:** use the normal input. Line 2 is the spin degeneracy
    (`2` scalar; `1` LSDA or noncollinear/SOC). Line 5 is `nmu [n_carrier]`
    where the optional carrier density is signed (positive n-type, negative
@@ -160,10 +176,14 @@ the condensed sequence is:
   with `CUDA_VISIBLE_DEVICES` and your MPI binding options.
 - `epic.f90` includes OpenACC offload regions for the Gaussian table and
   `el_ph_abs` matrix table when compiled with `-acc`. The dominant scattering
-  reduction runs on the host and is OpenMP-parallel over the energy grid
-  (one process; set `OMP_NUM_THREADS`, e.g. 44 on this machine). The OpenMP
-  result is bitwise identical to the serial one. On the small Si smoke grid
-  the OpenACC table build gives no speedup (setup/copy overhead).
+  reduction runs on the host and is OpenMP-parallel: Gaussian mode over the
+  energy grid (bitwise independent of thread count), tetrahedron mode over
+  tetrahedra with thread-local buffers and a final reduction (last digits can
+  vary with `OMP_NUM_THREADS`). Run it as one process with
+  `OMP_NUM_THREADS` set to the free cores, e.g. 44 on this machine. On the
+  small Si smoke grid the OpenACC table build gives no speedup (setup/copy
+  overhead). Tetrahedron mode can require substantial per-thread memory for
+  `sum_q` at large `ne`/`ndemax`; see [`docs/AUDIT.md`](docs/AUDIT.md).
 - `tau.epic.x` and `frohlich.x` are lightweight serial post-processing
   programs and are not MPI/GPU parallelized. See
   [`docs/AUDIT.md`](docs/AUDIT.md) for the measured and algorithmic
@@ -176,6 +196,11 @@ the condensed sequence is:
   conversion, `epic.x` external-eigenvalue matching (including symmetry-star
   expansion), and `tau.epic.x`; GaAs was used to validate non-centrosymmetric
   time-reversal star expansion and the `frohlich.x`/`.froh` path.
+- Tetrahedron mode was validated against an independent reference
+  implementation on a synthetic QE 8 `epa.k` (all nonzero rows agree to the
+  printed precision), against QE's nested double-delta formulas, and on the
+  Si smoke input; OpenMP runs with different thread counts agree to
+  `~7e-13` absolute in `gavg`.
 - The corrected `tau.epic.x` reports positive `n_e`/`n_h`, positive hole
   mobility, paper-Eq. (14) Seebeck signs, and total carrier density
   `n_e+n_h`; updated `n_h`/mobility/Seebeck signs differ from the historical

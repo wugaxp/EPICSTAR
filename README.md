@@ -99,6 +99,7 @@ The input for **epic.x** is similar to the EPA input because it reads the
 | `6.6992  0.0027211383860484776 200 5 8` | CBM, dE_c, N_E_c, nbnd_min_c, nbnd_max_c |
 | `0.2 0.005` | electron and phonon Gaussian smearing parameters in eV |
 | `Si.epa.eig` (optional) | external eigenvalue filename; blank/omitted uses eigenvalues in `epa.k` |
+| `tetrahedron` (optional 8th line) | BZ integration for the electronic double-delta: `gaussian` (default) or `tetrahedron`; leave line 7 blank if no external eigenvalue file |
 
 For lines 4 and 5:
 
@@ -112,11 +113,41 @@ For lines 4 and 5:
 The magnitudes of `dE_v` and `dE_c` must equal the BoltzTraP energy step
 `deltae * rytoev` (the converter uses `deltae = 0.0002 Ry`, i.e.
 `0.002721138386... eV`). `tau.epic.x` checks this and stops on a mismatch.
-The optional 7th line reads a file with header `nk nb` followed by
-`kx ky kz e1 ... enbnd` records: k in crystal coordinates and energies in eV.
-`qe2boltz-epic.py --epa-eig` writes this file, including all bands and the
-symmetry/time-reversed star of the dense NSCF k points, for the mixed
-PBE-DFPT/r2SCAN workflow.
+ The optional 7th line reads a file with header `nk nb` followed by
+ `kx ky kz e1 ... enbnd` records: k in crystal coordinates and energies in eV.
+ `qe2boltz-epic.py --epa-eig` writes this file, including all bands and the
+ symmetry/time-reversed star of the dense NSCF k points, for the mixed
+ PBE-DFPT/r2SCAN workflow.
+
+The optional 8th line selects the electronic k-space double-delta
+integration method.  `gaussian` is the default and reproduces the original
+EPIC STAR Gaussian-broadened workflow; `tetrahedron` (alias `tetra`) uses
+linear tetrahedron integration on the uniform k mesh built from `prefix.epa.k`
+with QE's `opt_tetra_init` and the q-specific little group.  In both modes the
+phonon-frequency dependence over q still uses the Gaussian width from line 6
+(`0.005` eV in the example), while the electron Gaussian width (first value on
+line 6, `0.2` eV) is unused in tetrahedron mode.  If an external eigenvalue
+file is not used, put a blank 7th line before `tetrahedron`:
+
+```text
+6.2586 -0.0027211383860484776 200 1 4
+6.6992  0.0027211383860484776 200 5 8
+0.2 0.005
+
+tetrahedron
+```
+
+Tetrahedron mode requires a regular uniform full k mesh compatible with the
+q-specific little group (the standard `ph.x` EPA output) and the `epa.k`
+header grid/shift; non-collinear magnetic blocks with `nkstot = 4*nksq` are
+not supported.  For a gapped band, linear tetrahedron integration can give
+zero `alpha^2F` between a band edge that is not sampled by the k mesh and the
+nearest sampled energy (the reason the original EPIC STAR paper kept Gaussian
+broadening as its production default; see Supplementary Note 4).  Compare
+both methods during convergence testing.  The tetrahedron branch is
+OpenMP-parallel over tetrahedra with thread-local buffers; its last digits
+can depend on `OMP_NUM_THREADS` and its memory scales with the number of
+threads.
 
 #### `frohlich.x`
 

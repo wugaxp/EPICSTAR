@@ -100,7 +100,15 @@ A representative production plan for Si/SiGe is:
   k=(1/8,1/8,1/8), which lies on 24^3 but not on 20^3.
 - Energy broadening in `epic.in`: the examples use an electronic Gaussian
   width of 0.2 eV and a phonon width of 0.005 eV; converge these for the
-  target material.
+  target material.  The optional 8th input line selects the electronic
+  k-space double-delta integration method: `gaussian` (default) or
+  `tetrahedron` (linear tetrahedron integration on the uniform k mesh).
+  In both modes the phonon-frequency q sum uses the line-6 phonon width;
+  the electron width is ignored in tetrahedron mode.  Linear tetrahedron
+  integration can miss `alpha^2F` between an unsampled band edge and the
+  nearest grid energy, especially for gapped systems (the original EPIC
+  STAR paper kept Gaussian as its production default; Supplementary
+  Note 4), so compare both methods in convergence tests.
 - The BoltzTraP energy grid step is fixed by the converter to
   `deltae = 0.0002 Ry`. In eV this is
 
@@ -293,6 +301,31 @@ eigenvalues, put the external file name on the seventh line:
 prefix.epa.eig
 ```
 
+The optional eighth line selects the electronic k-space double-delta
+integration method: omit it or leave it blank for the default `gaussian`,
+or put `tetrahedron` (alias `tetra`) for linear tetrahedron integration.
+With no external eigenvalue file, keep a blank seventh line before
+`tetrahedron`:
+
+```text
+6.2586 -0.0027211383860484776 200 1 4
+6.6992  0.0027211383860484776 200 5 8
+0.2 0.005
+
+tetrahedron
+```
+
+Tetrahedron mode uses QE's `opt_tetra_init` on the uniform k mesh stored in
+`prefix.epa.k` with the q-specific little group.  It requires the regular
+k grid/shift described by the `epa.k` header and rejects non-collinear
+magnetic blocks with `nkstot /= 2*nksqtot`; the default Gaussian mode is
+unchanged for old 7-line inputs.  For a gapped band, linear tetrahedron
+integration can produce zero `alpha^2F` between a band edge not sampled by
+the k mesh and the nearest sampled energy, so do not assume it always
+improves a coarse-grid mobility without comparing against Gaussian
+broadening.  Exact vertical same-band finite-frequency `q=0` transitions
+also have zero double-delta weight.
+
 Then run:
 
 ```bash
@@ -454,15 +487,18 @@ machine uses this path.
 
 ### `epic.x`
 
-The two independent table builds (electronic Gaussian table and
-`el_ph_abs`) have OpenACC regions when compiled with `-acc`. The dominant
-scattering reduction runs on the host because it calls `symdyn_munu_new`
-per energy pair; it is OpenMP-parallel over the valence/conduction energy
-grid (each thread owns whole energy rows, so the result is bitwise identical
-to one thread).  `epic.x` is a single process: run it with
-`OMP_NUM_THREADS` set to the free cores (e.g. 44 here) rather than under
-`mpirun`.  On a small Si smoke grid the OpenACC table build gives no
-speedup because of accelerator setup.  The dominant cost scales as
+ The two independent table builds (electronic Gaussian table and
+ `el_ph_abs`) have OpenACC regions when compiled with `-acc`. The dominant
+ scattering reduction runs on the host because it calls `symdyn_munu_new`
+ per energy pair.  Gaussian mode is OpenMP-parallel over the
+ valence/conduction energy grid and is bitwise independent of the thread
+ count.  Tetrahedron mode traverses the full-grid tetrahedra once per band
+ pair, accumulates contributions into thread-local target buffers, and
+ reduces them after the loop; its last digits can vary with
+ `OMP_NUM_THREADS`.  `epic.x` is a single process: run it with
+ `OMP_NUM_THREADS` set to the free cores (e.g. 44 here) rather than under
+ `mpirun`.  On a small Si smoke grid the OpenACC table build gives no
+ speedup because of accelerator setup.  The dominant cost scales as
 
 \[
 O(N_q N_E N_\omega N_k^{irr} N_{\rm bnd}^2 N_{\rm ph}^2)
@@ -495,7 +531,9 @@ Before trusting a production mobility:
 6. Check `tau.epic.x` outputs for positive `n_e`, `n_h`, positive electron
    and hole mobilities, finite values, and consistent `PF`/`kappa`.
 7. Run a convergence sequence in k/q mesh, empty bands, and Gaussian
-   broadening; compare against available experimental/theoretical data.
+   broadening; if using `tetrahedron`, compare against Gaussian on the same
+   grid and check that the transport-relevant energies are sampled by the k
+   mesh.  Compare against available experimental/theoretical data.
 8. Keep mixed-functional (PBE DFPT + r2SCAN bands), VCA, and SOC labels
    explicit in the reported results.
 

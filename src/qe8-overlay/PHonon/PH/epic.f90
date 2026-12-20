@@ -17,6 +17,11 @@
 !   6. electron Gaussian width and phonon Gaussian width (eV)
 !   7. optional external eigenvalue filename; blank or EOF uses the
 !      eigenvalues stored in the epa.k file.
+!   8. optional Brillouin-zone integration method for the electronic
+!      double-delta: 'gaussian' (default, backward compatible) or
+!      'tetrahedron' (linear tetrahedron integration on the uniform k mesh).
+!      The phonon-frequency integration over q keeps the Gaussian width from
+!      line 6; in tetrahedron mode the electron Gaussian width is unused.
 !
 ! External eigenvalue file format (used for mixed-functional workflows such
 ! as PBE DFPT + r2SCAN bands):
@@ -42,20 +47,167 @@
 !     independent table builds: the electronic Gaussian table and the
 !     el_ph_abs(ipert,jpert,jsub,isub,ik) table.  The dominant scattering
 !     sum stays on the host because it calls symdyn_munu_new for each
-!     energy pair; it is OpenMP-parallel over the energy rows jj (set
-!     OMP_NUM_THREADS; the result is bitwise independent of the thread
-!     count).  For small grids the accelerator setup/copy overhead can
-!     outweigh the table-build speedup.
+!     energy pair.
+!   * Optional input line 8 selects the electronic k-space double-delta
+!     integration method: 'gaussian' (default; backward compatible with
+!     7-line inputs) or 'tetrahedron' (linear tetrahedron method on the
+!     uniform k mesh built with QE opt_tetra_init and the q-specific little
+!     group).  The phonon-frequency q sum still uses the Gaussian width from
+!     line 6; the electron width is ignored in tetrahedron mode.  Both
+!     Gaussian and tetrahedron scattering reductions are OpenMP-parallel
+!     (set OMP_NUM_THREADS); tetrahedron mode accumulates tetrahedra into
+!     thread-local buffers and reduces them, so its last digits can depend on
+!     the thread count.
+!   * Tetrahedron mode requires a regular full k mesh compatible with the
+!     q-specific little group and at least one non-degenerate energy gradient
+!     (e.g. vertical same-band finite-frequency q=0 transitions have zero
+!     exact double-delta weight).  As noted in the original EPIC STAR
+!     supplementary note 4, linear tetrahedron integration of a gapped band
+!     can give zero alpha^2F between a band edge not sampled by the k mesh
+!     and the nearest sampled energy; keep Gaussian broadening as the default
+!     for production convergence studies and compare both methods.
 !
 ! Original EPIC STAR implementation by Deng Tianqi (2020), adapted to the
 ! dm-qe/QE 8 build in this repository.
 !-----------------------------------------------------------------------
 
+!-----------------------------------------------------------------------
+! Tetrahedron helpers for the linear double-delta k-integration.
+!
+! For one tetrahedron with vertex energies e(4) (initial band) and f(4)
+! (final band) and target energies E0, E1, the integral over the simplex
+! of
+!     delta(E0 - sum_a lambda_a e_a) delta(E1 - sum_a lambda_a f_a)
+!     * M(lambda)
+! with linearly interpolated M is reduced analytically: the two planes
+! intersect in a line segment inside the simplex, and the weights are
+! obtained by integrating the barycentric coordinates over that segment.
+! The factor 6 (the standard simplex volume factor) cancels between the
+! numerator and denominator in epic.f90, but is retained so these weights
+! can be compared with QE elph_tetra_mod conventions.
+!
+! Both energy orientations are returned: the second term in the scattering
+! formula exchanges the initial/final target energies without exchanging
+! the bands or the matrix element.
+!-----------------------------------------------------------------------
+module epic_tetra_mod
+  use kinds, only : dp
+  implicit none
+  private
+  public :: tetra_double_delta_weights, energy_grid_range
+contains
+
+  pure subroutine tetra_double_delta_weights(e, f, E0, E1, w)
+    real(dp), intent(in) :: e(4), f(4), E0, E1
+    real(dp), intent(out) :: w(4)
+    real(dp) :: a(3), b(3), d(3), dhat(3), bxd(3), dax(3), xp(3)
+    real(dp) :: lam0(4), lamd(4), lam_a(4), lam_b(4)
+    real(dp) :: c1, c2, an2, bn2, dn, dn_abs, smin, smax, t
+    real(dp) :: tol_l, tol_s
+    integer :: i, iorient
+    logical :: ok
+
+    w = 0.d0
+    a = e(1:3) - e(4)
+    b = f(1:3) - f(4)
+    an2 = dot_product(a, a)
+    bn2 = dot_product(b, b)
+    if (an2 <= 1.d-30 .or. bn2 <= 1.d-30) return
+
+    d(1) = a(2)*b(3) - a(3)*b(2)
+    d(2) = a(3)*b(1) - a(1)*b(3)
+    d(3) = a(1)*b(2) - a(2)*b(1)
+    dn = sqrt(dot_product(d, d))
+    ! Parallel energy gradients make the two level planes coincide or
+    ! disjoint; the exact linear-tetrahedron double delta is singular then.
+    ! Such cases are zero here (e.g. vertical intra-band q=0 transitions).
+    if (dn <= 1.d-12 * sqrt(an2 * bn2)) return
+
+    dn_abs = dn
+    dhat = d / dn_abs
+    ! b x dhat and dhat x a give the minimum-norm solution of the two
+    ! plane equations.
+    bxd(1) = b(2)*dhat(3) - b(3)*dhat(2)
+    bxd(2) = b(3)*dhat(1) - b(1)*dhat(3)
+    bxd(3) = b(1)*dhat(2) - b(2)*dhat(1)
+    dax(1) = dhat(2)*a(3) - dhat(3)*a(2)
+    dax(2) = dhat(3)*a(1) - dhat(1)*a(3)
+    dax(3) = dhat(1)*a(2) - dhat(2)*a(1)
+
+    tol_l = 1.d-11
+    tol_s = 1.d-13
+
+    do iorient = 1, 2
+      if (iorient == 1) then
+        c1 = E0 - e(4)
+        c2 = E1 - f(4)
+      else
+        c1 = E1 - e(4)
+        c2 = E0 - f(4)
+      end if
+      xp = (c1 * bxd + c2 * dax) / dn_abs
+      lam0(1:3) = xp
+      lam0(4) = 1.d0 - xp(1) - xp(2) - xp(3)
+      lamd(1:3) = dhat
+      lamd(4) = -dot_product(dhat, (/ 1.d0, 1.d0, 1.d0 /))
+
+      smin = -huge(1.d0)
+      smax =  huge(1.d0)
+      ok = .true.
+      do i = 1, 4
+        if (abs(lamd(i)) < 1.d-13) then
+          if (lam0(i) < -tol_l) then
+            ok = .false.
+            exit
+          end if
+        else
+          t = -lam0(i) / lamd(i)
+          if (lamd(i) > 0.d0) then
+            smin = max(smin, t)
+          else
+            smax = min(smax, t)
+          end if
+        end if
+      end do
+      if (.not. ok) cycle
+      if (smax <= smin + tol_s * max(1.d0, abs(smin), abs(smax))) cycle
+
+      lam_a = lam0 + smin * lamd
+      lam_b = lam0 + smax * lamd
+      do i = 1, 4
+        w(i) = w(i) + 3.d0 * (smax - smin) / dn_abs * (lam_a(i) + lam_b(i))
+      end do
+    end do
+  end subroutine tetra_double_delta_weights
+
+  pure subroutine energy_grid_range(ee, de, nmax, emin, emax, jlo, jhi)
+    real(dp), intent(in) :: ee, de, emin, emax
+    integer, intent(in) :: nmax
+    integer, intent(out) :: jlo, jhi
+    real(dp) :: tol, dabs
+
+    jlo = 1
+    jhi = 0
+    if (nmax <= 0 .or. de == 0.d0) return
+    tol = 1.d-10 * max(1.d0, abs(emin), abs(emax), abs(ee))
+    if (de > 0.d0) then
+      jlo = max(1, ceiling((emin - tol - ee) / de) + 1)
+      jhi = min(nmax, floor((emax + tol - ee) / de) + 1)
+    else
+      dabs = -de
+      jlo = max(1, ceiling((ee - emax - tol) / dabs) + 1)
+      jhi = min(nmax, floor((ee - emin + tol) / dabs) + 1)
+    end if
+  end subroutine energy_grid_range
+
+end module epic_tetra_mod
+
 program epic
   use kinds, only : dp
   use constants, only : ry_to_cmm1, rytoev, degspin, eps8, eps12, tpi, bohr_radius_angs
   use symm_base, only : t_rev_sym => t_rev
-  USE ktetra
+  use epic_tetra_mod, only : tetra_double_delta_weights, energy_grid_range
+  USE ktetra, only : tetra_type, tetra, ntetra, nntetra, wlsm, opt_tetra_init
   implicit none
 
   integer, parameter :: nwin = 2
@@ -64,10 +216,14 @@ program epic
   integer, parameter :: uno2 = 103
   real(dp), parameter :: epsw2 = (10_dp / ry_to_cmm1)**2
 
-  logical :: minus_q, time_reversal, ltmp
+  logical :: minus_q, time_reversal, ltmp, use_tetra
+  logical, allocatable :: lgamma_iq(:)
+  integer, allocatable :: pair_of_full(:)
+  character(len=64) :: integ_method
+  integer :: kunit
   integer :: nmodes, nqs, nspin, nbnd, nkstot, nksqtot, &
       nat, nsymq, irotmq, iq, ik, ikk, ikq, ibnd, jbnd, isub, jsub, &
-      nu, mu, vu, ipert, jpert, ii, jj, kk, ll, mm, nn, ijob, &
+      nu, mu, vu, ipert, jpert, ii, jj, kk, ll, mm, nn, ijob, nt, v, &
       nev, bvmin, bvmax, nec, bcmin, bcmax, ndist, nepmax, &
       nemin, nemax, ndemax, nde(nwin), ne(nwin), nepair(nwin), bpair(2, nwin), &
       s(3, 3, 48), invs(48), t_rev(48), nsubbnd(nwin), nsym, nq, isq(48), imq, dq, &
@@ -135,6 +291,31 @@ program epic
   eigfile = ' '
   read(5, '(a)', iostat=ios) eigfile
   use_ext_eig = (ios == 0 .and. len_trim(eigfile) > 0)
+  ! Optional line 8 selects the electronic k-space double-delta integration
+  ! method.  Older seven-line inputs (including blank line 7) default to the
+  ! Gaussian broadening.
+  integ_method = 'gaussian'
+  read(5, '(a)', iostat=ios) integ_method
+  if (ios /= 0) integ_method = 'gaussian'
+  integ_method = adjustl(integ_method)
+  do ii = 1, len_trim(integ_method)
+    if (integ_method(ii:ii) >= 'A' .and. integ_method(ii:ii) <= 'Z') then
+      integ_method(ii:ii) = achar(iachar(integ_method(ii:ii)) + 32)
+    end if
+  end do
+  if (len_trim(integ_method) == 0) integ_method = 'gaussian'
+  select case (trim(integ_method))
+  case ('gaussian', 'gauss')
+    use_tetra = .false.
+    integ_method = 'gaussian'
+  case ('tetrahedron', 'tetra')
+    use_tetra = .true.
+    integ_method = 'tetrahedron'
+  case default
+    write(0, '("unsupported integration method: ", a)') trim(integ_method)
+    stop 1
+  end select
+  write(6, '("    integration method: ", a)') trim(integ_method)
   ! job type, other terms are reserved for testing
   if (trim(job) .eq. 'epic') then
     ijob = 5
@@ -175,6 +356,7 @@ program epic
   ! instead of writing a placeholder zero.
   if (nqs > 0) wavg = wavg / dble(nqs) * ry_to_cmm1
   dEmax = dEmax + 5.d0 * gtmp2 / rytoev
+  allocate(lgamma_iq(nqs))
 
   open(uni, file = fni, form = 'unformatted', status = 'old')
   write(6, '("Reading file ", a)') trim(fni)
@@ -271,7 +453,7 @@ program epic
   read(uni)
   read(uni) ((x_q(ii, jj), ii = 1, 3), jj = 1, nqs)
   read(uni) (wq(ii), ii = 1, nqs)
-  read(uni)
+  read(uni) (lgamma_iq(ii), ii = 1, nqs)
   call cryst_to_cart(nqs, x_q, bg, 1)
 
   gtmp1 = rytoev/ gtmp1 ! here gtmp1 means the Gaussian parameter for electron
@@ -369,6 +551,52 @@ program epic
     read(uni) ((((el_ph_mat(ii, jj, kk, ll), ii = 1, nbnd), &
         jj = 1, nbnd), kk = 1, nksqtot), ll = 1, nmodes)
     CALL cryst_to_cart (nkstot,xk,bg, 1)
+    if (ijob .eq. 5 .and. use_tetra) then
+      ! QE's linear tetrahedron setup uses the full k list with kstep=1 for
+      ! gamma and kstep=2 for non-gamma q (the k/q pairs are interleaved in
+      ! epa.k).  The q-specific little group (first nsymq operations) maps
+      ! every full-grid vertex to an irreducible representative.
+      if (lgamma_iq(iq)) then
+        kunit = 1
+        if (nkstot /= nksqtot) then
+          write(0, '("tetrahedron mode: gamma q block has nkstot /= nksqtot")')
+          stop 1
+        end if
+      else
+        kunit = 2
+        if (nkstot /= 2 * nksqtot) then
+          write(0, '("tetrahedron mode: non-gamma q block has nkstot /= 2*nksqtot")')
+          stop 1
+        end if
+      end if
+      tetra_type = 1
+      if (allocated(tetra)) deallocate(tetra)
+      if (allocated(wlsm)) deallocate(wlsm)
+      call opt_tetra_init(nsymq, s, time_reversal .and. minus_q, t_rev, &
+           at, bg, nkstot, k1, k2, k3, nk1, nk2, nk3, nkstot, xk, kunit)
+      write(6, '("    tetrahedron mode: ntetra = ", i8, " (linear)")') ntetra
+      allocate(pair_of_full(nkstot))
+      pair_of_full = 0
+      do ik = 1, nksqtot
+        if (ikks(ik) < 1 .or. ikks(ik) > nkstot) then
+          write(0, '("invalid ikks entry in tetrahedron mode")')
+          stop 1
+        end if
+        pair_of_full(ikks(ik)) = ik
+      end do
+      do nt = 1, ntetra
+        do v = 1, 4
+          if (tetra(v, nt) < 1 .or. tetra(v, nt) > nkstot) then
+            write(0, '("invalid tetrahedron vertex index")')
+            stop 1
+          end if
+          if (pair_of_full(tetra(v, nt)) <= 0) then
+            write(0, '("tetrahedron vertex is not an initial k representative")')
+            stop 1
+          end if
+        end do
+      end do
+    end if
     do ll = 1, nmodes
       if (w2(ll) > epsw2) then
         omega(ll) = sqrt(w2(ll))
@@ -384,27 +612,29 @@ program epic
     if (ijob .eq. 5) then
       weight0 = wq(iq) * wspin
       do ii = 1, nwin
-        ! prepare look-up table for gaussian
-        allocate(gauss_ee(nsubbnd(ii), nkstot,nemax+ndemax))
-        gauss_ee = 0.d0
-        gauss_ep = 0.d0
-        !$acc data copyin(et,egrid,bpair,de,nsubbnd) copyout(gauss_ee)
-        !$acc parallel loop collapse(2) present(et,egrid,gauss_ee) private(ibnd)
-        do jj = 1, nemax+ndemax
-          do ik = 1, nkstot ! including both k and k+q
-            !$acc loop seq
-            do isub = 1, nsubbnd(ii)
-              gauss_ee(isub,ik,jj) = 0.d0
-              ibnd = isub + bpair(1,ii) - 1
-              ! try to avoid underflow
-              if (abs((et(ibnd, ik) - egrid(jj, ii, 1))*gtmp1) < 10.d0 &
-                  & .and. (et(ibnd, ik) - egrid(1,ii,1))*de(ii) >= 0.d0) then
-                gauss_ee(isub,ik,jj) = exp(sigma2 * (et(ibnd, ik) - egrid(jj, ii, 1))**2)
-              end if
+        if (.not. use_tetra) then
+          ! prepare look-up table for gaussian
+          allocate(gauss_ee(nsubbnd(ii), nkstot,nemax+ndemax))
+          gauss_ee = 0.d0
+          !$acc data copyin(et,egrid,bpair,de,nsubbnd) copyout(gauss_ee)
+          !$acc parallel loop collapse(2) present(et,egrid,gauss_ee) private(ibnd)
+          do jj = 1, nemax+ndemax
+            do ik = 1, nkstot ! including both k and k+q
+              !$acc loop seq
+              do isub = 1, nsubbnd(ii)
+                gauss_ee(isub,ik,jj) = 0.d0
+                ibnd = isub + bpair(1,ii) - 1
+                ! try to avoid underflow
+                if (abs((et(ibnd, ik) - egrid(jj, ii, 1))*gtmp1) < 10.d0 &
+                    & .and. (et(ibnd, ik) - egrid(1,ii,1))*de(ii) >= 0.d0) then
+                  gauss_ee(isub,ik,jj) = exp(sigma2 * (et(ibnd, ik) - egrid(jj, ii, 1))**2)
+                end if
+              end do
             end do
           end do
-        end do
-        !$acc end data
+          !$acc end data
+        end if
+        gauss_ep = 0.d0
         do kk = 1, 2*ndemax-1
           do ll = 1, nmodes
             if (abs((degrid(kk, ii, 1)- omega(ll))*gtmp2) < 10.d0 .or. abs((degrid(kk, ii, 1)+ omega(ll))*gtmp2) < 10.d0) then
@@ -436,6 +666,12 @@ program epic
           enddo
         enddo
         !$acc end data
+        if (use_tetra) then
+          ! Linear tetrahedron integration of the electronic double delta
+          ! on the uniform k mesh.  The phonon-frequency q-sum still uses
+          ! gauss_ep above.
+          call tetra_scatter_window(ii, iq, el_ph_abs)
+        else
         ! Dominant cost: O(ne * (2*ndemax-1) * nksqtot * nsub^2 * nmodes^2).
         ! Each jj writes only its own v1/gavg/gavg_lr slice and the summation
         ! order inside one jj is unchanged, so the OpenMP result is
@@ -502,7 +738,8 @@ program epic
           enddo ! ndemax
         enddo ! ne(ii)
         !$omp end parallel do
-        deallocate(gauss_ee)
+        end if
+        if (allocated(gauss_ee)) deallocate(gauss_ee)
         deallocate(el_ph_abs)
       enddo ! nwin
     endif
@@ -515,6 +752,7 @@ program epic
     deallocate(ikks)
     deallocate(ikqs)
     deallocate(el_ph_mat)
+    if (allocated(pair_of_full)) deallocate(pair_of_full)
   enddo
   close(uni, status = 'keep')
 
@@ -588,6 +826,9 @@ program epic
   deallocate(rtau)
   deallocate(u)
   deallocate(el_ph_sum)
+  if (allocated(lgamma_iq)) deallocate(lgamma_iq)
+  if (allocated(tetra)) deallocate(tetra)
+  if (allocated(wlsm)) deallocate(wlsm)
 
 contains
 
@@ -620,5 +861,187 @@ contains
     enddo
     close(77)
   end subroutine read_external_eig
+
+  ! tetra_scatter_window: linear tetrahedron integration of the electronic
+  ! double-delta for one q point and one valence/conduction energy window.
+  ! The uniform full k mesh tetrahedra (built by QE's opt_tetra_init) are
+  ! traversed once per band pair; every tetrahedron contributes only to the
+  ! target energy pairs that lie inside its vertex-energy ranges.  The
+  ! q-summed numerator and denominator therefore replace the Gaussian
+  ! double-delta tables while the phonon frequency q-convolution (gauss_ep)
+  ! and all mode/band logic of epic.f90 are unchanged.
+  subroutine tetra_scatter_window(ii_win, iq_win, el_ph_abs)
+    integer, intent(in) :: ii_win, iq_win
+    complex(dp), intent(in) :: el_ph_abs(:,:,:,:,:)
+
+    integer :: ne_win, nsub, jlo, jhi, j2lo0, j2hi0, j2lo, j2hi
+    integer :: jlo_e, jhi_e, jlo_f, jhi_f, jlo_u, jhi_u
+    integer :: jj, jj2, kk_local, nt, vv, isub, jsub, ibnd, jbnd, ikp
+    integer :: ipert, jpert
+    integer :: vertex_pair(4), vertex_kq(4)
+    real(dp) :: ev(4), fv(4), w(4), wsum, weight_q, vtmp1
+    real(dp) :: emin, emax, fmin, fmax, e0, e1, factor, gbuf
+    real(dp) :: ee_ry, de_ry, tol_rect
+    integer :: nmax_final
+    real(dp), allocatable :: v1_q(:,:), lr_q(:,:)
+    real(dp), allocatable :: v1_q_t(:,:), lr_q_t(:,:)
+    complex(dp), allocatable :: sum_q(:,:,:,:), el_ph_sum(:,:)
+    complex(dp), allocatable :: sum_q_t(:,:,:,:)
+
+    ne_win = ne(ii_win)
+    nsub = nsubbnd(ii_win)
+    nmax_final = ne_win + ndemax - 1
+    ee_ry = ee(ii_win) / rytoev
+    de_ry = de(ii_win) / rytoev
+    tol_rect = 1.d-8
+
+    allocate(v1_q(ne_win, 2*ndemax-1))
+    allocate(lr_q(ne_win, 2*ndemax-1))
+    allocate(sum_q(nmodes, nmodes, ne_win, 2*ndemax-1))
+    allocate(el_ph_sum(nmodes, nmodes))
+    v1_q = 0.d0
+    lr_q = 0.d0
+    sum_q = (0.d0, 0.d0)
+    el_ph_sum = (0.d0, 0.d0)
+    weight_q = wq(iq_win) * wspin
+
+    ! Each thread accumulates a private copy of the target arrays; the
+    ! reduction is performed once after the tetrahedron loop.
+    !$omp parallel default(shared) &
+    !$omp private(nt, vv, isub, jsub, ibnd, jbnd, ikp, ipert, jpert, &
+    !$omp         vertex_pair, vertex_kq, ev, fv, w, wsum, emin, emax, fmin, fmax, &
+    !$omp         e0, e1, jlo, jhi, j2lo0, j2hi0, j2lo, j2hi, &
+    !$omp         jlo_e, jhi_e, jlo_f, jhi_f, jlo_u, jhi_u, jj, jj2, kk_local, &
+    !$omp         v1_q_t, lr_q_t, sum_q_t)
+    allocate(v1_q_t(ne_win, 2*ndemax-1))
+    allocate(lr_q_t(ne_win, 2*ndemax-1))
+    allocate(sum_q_t(nmodes, nmodes, ne_win, 2*ndemax-1))
+    v1_q_t = 0.d0
+    lr_q_t = 0.d0
+    sum_q_t = (0.d0, 0.d0)
+    !$omp do schedule(dynamic,1)
+    do nt = 1, ntetra
+      do vv = 1, 4
+        ikp = pair_of_full(tetra(vv, nt))
+        vertex_pair(vv) = ikp
+        vertex_kq(vv) = ikqs(ikp)
+      end do
+      do isub = 1, nsub
+        ibnd = bpair(1, ii_win) + isub - 1
+        do vv = 1, 4
+          ev(vv) = et(ibnd, tetra(vv, nt))
+        end do
+        emin = minval(ev)
+        emax = maxval(ev)
+        call energy_grid_range(ee_ry, de_ry, nmax_final, emin, emax, jlo_e, jhi_e)
+        do jsub = 1, nsub
+          jbnd = bpair(1, ii_win) + jsub - 1
+          do vv = 1, 4
+            fv(vv) = et(jbnd, vertex_kq(vv))
+          end do
+          fmin = minval(fv)
+          fmax = maxval(fv)
+          call energy_grid_range(ee_ry, de_ry, nmax_final, fmin, fmax, jlo_f, jhi_f)
+          ! Both energy orientations are included in one target pair:
+          !   (E-e(k), E'-f(k+q)) and (E'-e(k), E-f(k+q)).
+          ! Therefore an output pair can contribute if E or E' lies in
+          ! the initial-band range (and the other in the final-band range).
+          if (jhi_e < jlo_e) then
+            jlo_u = jlo_f
+            jhi_u = jhi_f
+          else if (jhi_f < jlo_f) then
+            jlo_u = jlo_e
+            jhi_u = jhi_e
+          else
+            jlo_u = min(jlo_e, jlo_f)
+            jhi_u = max(jhi_e, jhi_f)
+          end if
+          if (jlo_u > jhi_u) cycle
+          jlo = max(1, jlo_u)
+          jhi = min(ne_win, jhi_u)
+          j2lo0 = max(1, jlo_u)
+          j2hi0 = min(nmax_final, jhi_u)
+          if (jlo > jhi .or. j2lo0 > j2hi0) cycle
+          do jj = jlo, jhi
+            e0 = egrid(jj, ii_win, 1)
+            j2lo = max(j2lo0, jj - ndemax + 1)
+            j2hi = min(j2hi0, jj + ndemax - 1)
+            if (j2lo > j2hi) cycle
+            do jj2 = j2lo, j2hi
+              kk_local = jj2 - jj + ndemax
+              if (kk_local < 1 .or. kk_local > 2*ndemax-1) cycle
+              e1 = egrid(jj2, ii_win, 1)
+              ! Evaluate only targets lying in one of the two orientation
+              ! rectangles to avoid unnecessary weight calls.
+              if (.not. ((e0 >= emin - tol_rect .and. e0 <= emax + tol_rect .and. &
+                          e1 >= fmin - tol_rect .and. e1 <= fmax + tol_rect) .or. &
+                         (e1 >= emin - tol_rect .and. e1 <= emax + tol_rect .and. &
+                          e0 >= fmin - tol_rect .and. e0 <= fmax + tol_rect))) cycle
+              call tetra_double_delta_weights(ev, fv, e0, e1, w)
+              wsum = w(1) + w(2) + w(3) + w(4)
+              if (wsum <= 0.d0) cycle
+              v1_q_t(jj, kk_local) = v1_q_t(jj, kk_local) + weight_q * wsum
+              if (isub == jsub) then
+                lr_q_t(jj, kk_local) = lr_q_t(jj, kk_local) + weight_q * wsum
+              end if
+              do vv = 1, 4
+                if (abs(w(vv)) <= 1.d-30) cycle
+                ikp = vertex_pair(vv)
+                do jpert = 1, nmodes
+                  do ipert = 1, nmodes
+                    sum_q_t(ipert, jpert, jj, kk_local) = &
+                        sum_q_t(ipert, jpert, jj, kk_local) + &
+                        (weight_q * w(vv)) * el_ph_abs(ipert, jpert, jsub, isub, ikp)
+                  end do
+                end do
+              end do
+            end do
+          end do
+        end do
+      end do
+    end do
+    !$omp end do
+    !$omp critical
+    v1_q = v1_q + v1_q_t
+    lr_q = lr_q + lr_q_t
+    sum_q = sum_q + sum_q_t
+    !$omp end critical
+    deallocate(v1_q_t)
+    deallocate(lr_q_t)
+    deallocate(sum_q_t)
+    !$omp end parallel
+
+    do jj = 1, ne_win
+      do kk_local = 1, 2*ndemax-1
+        vtmp1 = v1_q(jj, kk_local)
+        if (vtmp1 <= 0.d0) cycle
+        el_ph_sum = sum_q(:, :, jj, kk_local)
+        call symdyn_munu_new(el_ph_sum, u, xq, s, invs, rtau, irt, at, &
+            bg, nsymq, nat, irotmq, minus_q)
+        do ll = 1, nmodes
+          if (invw2(ll) > 0.d0) then
+            factor = 0.5d0 * invw2(ll)
+            v1(ll, kk_local, jj, ii_win) = v1(ll, kk_local, jj, ii_win) + vtmp1
+            gbuf = 0.d0
+            do mu = 1, nmodes
+              do vu = 1, nmodes
+                gbuf = gbuf + dble(conjg(dyn(mu, ll)) * &
+                    el_ph_sum(mu, vu) * dyn(vu, ll))
+              end do
+            end do
+            gavg(ll, kk_local, jj, ii_win) = gavg(ll, kk_local, jj, ii_win) + &
+                gbuf * factor * gauss_ep(ll, kk_local, 1, 1, 1)
+            gavg_lr(ll, kk_local, jj, ii_win) = gavg_lr(ll, kk_local, jj, ii_win) + &
+                lr_q(jj, kk_local) * invq2 * gauss_ep(ll, kk_local, 1, 1, 1) * invw(ll)
+          end if
+        end do
+      end do
+    end do
+
+    deallocate(v1_q)
+    deallocate(lr_q)
+    deallocate(sum_q)
+    deallocate(el_ph_sum)
+  end subroutine tetra_scatter_window
 
 end program epic

@@ -158,6 +158,63 @@ mass at the final state E +- hbar*omega, whereas paper Eq. (9) is written
 with m_b(E); the difference is +5% to -3% for GaAs 0.02-0.3 eV above the
 CBM.  Irrelevant for non-polar SiGe.
 
+## 2c. Tetrahedron integration of the electronic double-delta (2026-12-21)
+
+`epic.x` now accepts an optional 8th input line selecting the k-space
+double-delta integration method:
+
+- `gaussian` (default; old 7-line inputs remain byte-compatible): original
+  electron/phonon Gaussian broadening path.
+- `tetrahedron` (alias `tetra`): linear tetrahedron integration of the
+  electronic double-delta on the uniform k mesh.  Tetrahedra are constructed
+  with QE's `opt_tetra_init` using the q-specific little group and the
+  `epa.k` header grid/shift; the phonon-frequency q sum keeps the Gaussian
+  width from line 6.  The direct analytic weights are obtained by intersecting
+  the two linear energy-level planes with the simplex and integrating the
+  barycentric coordinates over the intersection segment, for both energy
+  orientations `(E, E')` and `(E', E)`.  The tetrahedron accumulation is
+  OpenMP-parallel with thread-local target buffers and a final reduction.
+
+Validation performed:
+
+- The Fortran weight routine matches the independent line-intersection
+  implementation and QE's nested `elph_tetra_delta1/delta2` double-delta
+  formulas on random tetrahedra and target energies.
+- A synthetic QE 8 `epa.k` (2x2x2 full k mesh, one q, two bands, three
+  phonon modes, band- and k-dependent matrix elements) was generated and
+  compared against an independent Python tetrahedron reference.  All 125
+  nonzero `gavg` rows matched to within the 8-digit printed precision
+  (< 1e-6 relative; most differences ~1e-8).  A first target-range
+  optimization had omitted swapped-orientation contributions; the synthetic
+  check exposed it and the target bounds now cover both orientations.
+- On the Si smoke `epa.k` (4x4x4 grid): tetrahedron and Gaussian runs both
+  produce finite non-negative `gavg` and identical `epic.F` (F depends only
+  on the phonon/q Gaussian); `epic.g2` values are of comparable magnitude.
+- OpenMP tetrahedron runs with 1 and 4 threads agree to 7.4e-13 absolute in
+  `gavg`; on the smoke input with 200 energy points the runtime decreased
+  from 3.79 s to 1.97 s at 4 threads (current loaded machine; illustrative
+  only).  Gaussian mode remains unchanged.
+
+Known limitations/caveats of tetrahedron mode:
+
+- As reported in the original EPIC STAR Supplementary Note 4, linear
+  tetrahedron integration of a gapped band can give zero `alpha^2F` between a
+  band edge not sampled by the k mesh and the nearest sampled energy, which
+  can overestimate low-energy scattering times.  Keep Gaussian broadening as
+  the production default unless a convergence comparison supports the
+  tetrahedron result on the chosen k mesh.
+- The phonon-frequency q integration remains the discrete weighted q sum with
+  Gaussian phonon broadening; only the electronic k double-delta uses
+  tetrahedra.
+- Exactly parallel initial/final energy gradients (e.g. vertical same-band
+  finite-frequency q=0 transitions, flat-band degeneracies) make the exact
+  linear double-delta singular; those tetrahedron/band-pair weights are set to
+  zero.  Non-collinear magnetic blocks with `nkstot /= 2*nksqtot` are rejected
+  by tetrahedron mode.
+- Per-thread memory scales as
+  `nmodes^2 * ne * (2*ndemax-1) * 16` bytes for `sum_q`; large `ne`,
+  `ndemax`, and thread counts should be checked against available RAM.
+
 ## 3. Remaining performance bottlenecks and recommendations
 
 These are measured or directly evident from the current implementation; they
@@ -165,6 +222,10 @@ are documented so production grid choices and future optimization are
 informed.
 
 1. **`epic.x` dominant scattering reduction (highest priority).** The host
+   Gaussian scattering reduction is OpenMP-parallel over energy rows and the
+   new tetrahedron reduction is OpenMP-parallel over tetrahedra with
+   thread-local buffers.  Further speedups would come from the practical
+   Gaussian cutoff
    loops over `(nwin, nemax, 2*ndemax-1, nksqtot, nsubbnd^2, nmodes^2)` and
    call `symdyn_munu_new` per energy pair still run on the CPU. Scaling is
    roughly `O(Nq * NE * Nomega * Nk_irr * Nbnd^2 * Nph^2)`. A practical

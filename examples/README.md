@@ -1,7 +1,11 @@
 # Examples
 
-- `Si/`: non-polar silicon workflow and reference input files.
-- `GaAs/`: polar gallium-arsenide workflow including `frohlich.x`.
+- `Si/`: non-polar silicon workflow and reference input files.  The
+  BoltzTraP directory contains both the default Gaussian `epic.in` and the
+  optional linear-tetrahedron `epic.tetra.in` (line 8 `tetrahedron`; line 7
+  must remain blank when no external eigenvalue file is used).
+- `GaAs/`: polar gallium-arsenide workflow including `frohlich.x`, with the
+  same Gaussian and tetrahedron `epic` inputs.
 - `Si.benchmark.tar.gz`, `GaAs.benchmark.tar.gz`: upstream reference
   outputs for comparison.
 - `script/qe2boltz-epic.py`: copy of the QE-to-BoltzTraP/EPIC STAR converter
@@ -29,6 +33,13 @@ example inputs use small/demonstration grids; they are intended to verify the
 workflow and are **not** converged production settings. Real production
 calculations require k/q-mesh, empty-band, smearing, and transport-grid
 convergence tests.
+
+The `Si/boltztrap` and `GaAs/boltztrap` directories also contain
+`epic.tetra.in`, which selects linear tetrahedron integration on input line 8
+(with a blank line 7).  Use it in place of `epic.in` for the `epic.x` step;
+the output format and the remaining workflow are unchanged.  Compare the
+Gaussian and tetrahedron results on the same k mesh, especially near band
+edges (see `docs/AUDIT.md` and `docs/WORKFLOW.md`).
 
 ## Benchmark reference files
 
