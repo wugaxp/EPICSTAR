@@ -22,7 +22,9 @@ rates and then solves the scalar-relaxation-time Boltzmann transport equation
    `prefix.curv`.
 5. `tau.epic.x` reads the transport distribution and Eliashberg functions and
    writes `sigma`, mobility, Seebeck, power factor, and electronic thermal
-   conductivity for electron-only, hole-only, and total contributions.
+   conductivity for electron-only, hole-only, and total contributions. With
+   the optional `-alloy` mode it also adds elastic Murphy-Armando/Fahy (M-A/F)
+   alloy scattering before solving the transport integrals.
 
 The central BTE transport moments are
 
@@ -366,12 +368,33 @@ Several things in this input changed or are easy to overlook:
   chemical potentials between line 4's limits. If a second number is
   supplied, it is a fixed **signed** carrier density in m^-3 (positive
   n-type, negative p-type); line 5 then forces `nmu=1`.
-- Line 6 is `crta`, `eph`, `tf-eph`, or `imp`.
+- Line 6 is `crta`, `eph`, `tf-eph`, or `imp`. Append `-alloy`
+  (`eph-alloy`, `tf-eph-alloy`, `imp-alloy`) to add elastic
+  Murphy-Armando/Fahy alloy scattering. CRTA cannot be combined with alloy.
 - Line 8 is the `.froh` filename for polar materials or a blank line.
 - Line 9 (`n_imp eps_r`) is required for `tf-eph` and `imp`; use
   `n_imp=0` for charge-neutral impurity density. When a `.froh` file is
   supplied, `eps_r=0` may be used as a placeholder and the dielectric
   constant from the `.froh` file is used after it is read.
+- For `-alloy` modes add one line containing the Ge mole fraction `x_Ge` in
+  `[0,1]` immediately after line 8 (`eph-alloy`) or after line 9
+  (`tf-eph-alloy`/`imp-alloy`). For example, an intrinsic e-ph plus alloy
+  input is:
+
+  ```text
+  Si
+  2
+  300
+  6.5 6.51
+  2
+  eph-alloy
+  39.14770475
+
+  0.05
+  ```
+
+  Alloy modes require scalar spin degeneracy `gs=2` (SOC off). The model is
+  described below and writes `prefix.invtau_alloy.dat`.
 - In CRTA mode no scattering-rate arrays exist, so `tau.dat` and
   `invtau.dat` are not emitted. The `.epic.g2` header is still read for the
   VBM/CBM band edges.  CRTA sigma, mobility, PF and kappa_e are per unit
@@ -384,11 +407,66 @@ Several things in this input changed or are easy to overlook:
   removes the long-range LO part from g2 before the analytic Frohlich term is
   added; `tau.epic.x` stops if it is missing.
 
-Run:
+ Run:
 
-```bash
-$QE_BIN/tau.epic.x < tau.in > tau.out 2> tau.err
-```
+ ```bash
+ $QE_BIN/tau.epic.x < tau.in > tau.out 2> tau.err
+ ```
+
+### M-A/F alloy scattering (optional)
+
+The `-alloy` modes implement the elastic alloy-disorder scattering
+parameterizations of Murphy-Armando, Fahy, and co-workers for Si1-xGex:
+
+- Conduction electrons use the Delta-valley intravalley and g/f intervalley
+  matrix elements from PRL 97, 096606 (2006), Eq. (1) and Table II. With
+  the six equivalent Delta valleys and the spin-resolved BoltzTraP DOS, the
+  rate is
+
+  \[
+  \Gamma_\Delta(E) = \frac{2\pi}{\hbar} x(1-x)\frac{a_0^3}{8}
+  \left(|V_\Delta|^2+|V_{\Delta g}|^2+4|V_{\Delta f}|^2\right)
+  \frac{\rho_\Delta(E)}{6},
+  \]
+
+  where `x = x_Ge`, `a0^3/8 = volume/2` for the two-atom primitive diamond
+  cell, and `rho_Delta(E)` is the spin-resolved total Delta DOS from
+  `prefix.transdos`. The four perpendicular f-type valleys and the single
+  opposite g-type valley are included explicitly; the Delta-L/L channels
+  are not included because `transdos` is not valley-resolved and L valleys
+  are remote for `x_Ge <= 0.30`.
+- Valence holes use the light-/heavy-hole expression from PRB 75, 155201
+  (2007), Eq. (6),
+
+  \[
+  \Gamma_v(E) = \frac{\pi}{\hbar} x(1-x)\frac{a_0^3}{8}
+  |\delta V|^2\left[\rho_+(E)+\rho_-(E)\right],
+  \]
+
+  with the scalar-relativistic (SOC-off) fit
+  `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV`. The LH+HH DOS sum is read
+  directly from `transdos` per spin; the split-off band and additional
+  non-parabolic corrections are not added separately.
+- The composition factor `x(1-x)` is applied once. The elastic rate is
+  added to the SMRTA total rate (`1/tau = sum_i 1/tau_i`), not to mobility.
+  `prefix.invtau_alloy.dat` records `mu (eV)`, `E (eV)`,
+  `P_intra`, `P_inter_g`, `P_inter_f`, and `P_total` in s^-1; for holes
+  `P_intra` is the total LH+HH valence rate and the intervalley columns are
+  zero.
+- `x_Ge=0` or `x_Ge=1` gives zero alloy rate. The electron model assumes
+  cubic degenerate Delta valleys and is intended for Si-rich
+  `x_Ge <= 0.30`; the code warns for larger `x_Ge`. Strain-induced valley
+  splitting, Delta-L/L scattering, and r2SCAN-specific supercell
+  re-extraction are outside this parameterized model.
+
+References:
+
+- F. Murphy-Armando and S. Fahy, *Phys. Rev. Lett.* **97**, 096606 (2006),
+  <https://doi.org/10.1103/PhysRevLett.97.096606>.
+- S. Joyce, F. Murphy-Armando, and S. Fahy, *Phys. Rev. B* **75**, 155201
+  (2007), <https://doi.org/10.1103/PhysRevB.75.155201>.
+- F. Murphy-Armando and S. Fahy, *Phys. Rev. B* **78**, 035202 (2008),
+  <https://doi.org/10.1103/PhysRevB.78.035202>.
 
 ## 5. VCA, r2SCAN, and SOC
 
@@ -453,6 +531,8 @@ calculation requires implementing meta-GGA DFPT in QE itself.
 - `prefix.tau.dat` and `prefix.invtau.dat` (SMRTA modes only): scattering
   lifetime and mode-resolved rates.
 - `prefix.invtau_imp.dat` (`imp` mode only): impurity scattering rates.
+- `prefix.invtau_alloy.dat` (`-alloy` modes): elastic M-A/F alloy rates
+  (`P_intra`, `P_inter_g`, `P_inter_f`, `P_total`) in s^-1.
 - `prefix.TFlength.dat` (`tf-eph`/`imp`): Thomas-Fermi and Debye screening
   lengths.
 - `prefix.sigma.dat`, `prefix.Seebeck.dat`, `prefix.PF.dat`,
@@ -533,9 +613,13 @@ Before trusting a production mobility:
 7. Run a convergence sequence in k/q mesh, empty bands, and Gaussian
    broadening; if using `tetrahedron`, compare against Gaussian on the same
    grid and check that the transport-relevant energies are sampled by the k
-   mesh.  Compare against available experimental/theoretical data.
-8. Keep mixed-functional (PBE DFPT + r2SCAN bands), VCA, and SOC labels
-   explicit in the reported results.
+   mesh. Compare against available experimental/theoretical data.
+8. For `-alloy` runs, confirm `x_Ge=0` gives zero `invtau_alloy.dat` rates and
+   reproduces the non-alloy mobility, check that `invtau_alloy.dat` has the
+   expected `P_inter_g`/`P_inter_f` channels, and combine scattering rates
+   (not mobilities) when comparing scattering mechanisms.
+9. Keep mixed-functional (PBE DFPT + r2SCAN bands), VCA, alloy model, and
+   SOC labels explicit in the reported results.
 
 For the upstream benchmark files and the differences expected after the
 audit fixes, see [`AUDIT.md`](AUDIT.md).

@@ -81,7 +81,9 @@ documented in [`docs/WORKFLOW.md`](docs/WORKFLOW.md). In short:
    `prefix.epic.g2`, `prefix.epic.invq2`, and `prefix.epic.F`.
 8. **`tau.epic.x`:** compute conductivity, mobility, Seebeck coefficient,
    power factor, and electronic thermal conductivity for electrons, holes,
-   and the combined system.
+   and the combined system. The `eph-alloy`, `tf-eph-alloy`, and
+   `imp-alloy` modes additionally add elastic Murphy-Armando/Fahy (M-A/F)
+   alloy scattering.
 
 ### Input files
 
@@ -172,16 +174,39 @@ For Si/SiGe (nonpolar) no `.froh` file is needed. For polar materials,
 | `300` | temperature in K (must be > 0) |
 | `6.5 6.51` | lowest and highest chemical potential in eV; an optional third number is a conduction-band scissor shift in eV |
 | `2` | number of chemical potential samples; an optional second number sets a fixed signed carrier density in m^-3 (positive n-type, negative p-type) |
-| `imp` | scattering mechanisms: `crta` (constant relaxation time), `eph` (intrinsic el-ph), `tf-eph` (Thomas-Fermi-screened el-ph), or `imp` (TF-screened el-ph + ionized impurity) |
-| `39.14770475` | unit-cell volume in Ang^3 |
+| `imp` | scattering mechanisms: `crta` (constant relaxation time), `eph` (intrinsic el-ph), `tf-eph` (Thomas-Fermi-screened el-ph), or `imp` (TF-screened el-ph + ionized impurity). Append `-alloy` (`eph-alloy`, `tf-eph-alloy`, `imp-alloy`) to add M-A/F alloy scattering; CRTA cannot be combined with alloy. |
+| `39.14770475` | primitive unit-cell volume in Ang^3. For M-A/F alloy scattering the per-atom volume is `a0^3/8 = volume/2` (two-atom diamond primitive cell). |
 | (blank) or `prefix.dyn1.froh` | `.froh` filename; leave blank to omit the Frohlich correction |
 | `0.0 14.323856554` | impurity density (m^-3) and averaged dielectric constant; required for `tf-eph` and `imp`. Set `n_imp=0` for charge neutrality. When a `.froh` file is given, `eps_r=0` is accepted as a placeholder and the dielectric constant from `.froh` is used |
+| `0.05` (`-alloy` modes) | Ge mole fraction `x_Ge` in `[0,1]`. Place this line immediately after line 8 for `eph-alloy`, or after line 9 for `tf-eph-alloy`/`imp-alloy`. Requires scalar spin degeneracy `gs=2` (SOC off). |
 
 If line 5 contains a second number (fixed carrier density), one chemical
 potential is found by bisection and the chemical-potential scan is disabled.
 If a `.froh` file is provided it overwrites `eps_r`. In CRTA mode the
 `.epic.g2` header is still read for the VBM/CBM band edges; `tau.dat` and
 `invtau.dat` are not emitted.
+
+#### M-A/F alloy scattering in `tau.epic.x`
+
+Appending `-alloy` enables elastic alloy scattering using the
+Murphy-Armando/Fahy first-principles parameterizations for Si1-xGex:
+
+- conduction electrons: Delta-valley intravalley plus g- and f-type
+  intervalley scattering from PRL 97, 096606 (2006), Eq. (1) and Table II;
+- holes: light-/heavy-hole scattering from PRB 75, 155201 (2007), Eq. (6),
+  using the scalar-relativistic (SOC-off) matrix element
+  `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV`.
+
+The alloy rate is added to the SMRTA total scattering rate (rates add:
+`1/tau = sum_i 1/tau_i`, not mobilities) and written to
+`prefix.invtau_alloy.dat` with columns for intravalley, g-type intervalley,
+f-type intervalley, and total rates. The composition factor `x(1-x)` is
+included once. The implementation assumes a two-atom primitive diamond cell
+and cubic degenerate Delta valleys; the electron model is intended for
+Si-rich compositions `x_Ge <= 0.30` and does not include the Delta-L/L
+channels near the Delta-L crossover. The calculations are parameterized
+from the published LDA/GW supercell results, not re-extracted with r2SCAN;
+hole rates use the published no-SOC fit.
 
 ### Output files and conventions
 
@@ -191,7 +216,8 @@ If a `.froh` file is provided it overwrites `eps_r`. In CRTA mode the
 `tau.epic.x` generates:
 
 - `prefix.ncarrier.dat`: positive electron and hole concentrations in m^-3
-- `prefix.tau.dat`, `prefix.invtau.dat`, and (for `imp`) `prefix.invtau_imp.dat`
+- `prefix.tau.dat`, `prefix.invtau.dat`, (for `imp`) `prefix.invtau_imp.dat`,
+  and (for `-alloy` modes) `prefix.invtau_alloy.dat`
 - `prefix.TFlength.dat` (for `tf-eph`/`imp`): Thomas-Fermi and Debye lengths
 - `prefix.sigma.dat`, `prefix.Seebeck.dat`, `prefix.PF.dat`,
   `prefix.mobility.dat`, `prefix.kappa.dat`

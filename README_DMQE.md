@@ -141,12 +141,18 @@ the condensed sequence is:
 8. **`tau.epic.x`:** use the normal input. Line 2 is the spin degeneracy
    (`2` scalar; `1` LSDA or noncollinear/SOC). Line 5 is `nmu [n_carrier]`
    where the optional carrier density is signed (positive n-type, negative
-   p-type). Line 6 is `crta`, `eph`, `tf-eph`, or `imp`. Line 8 is the
-   optional `.froh` filename. Line 9 provides `n_imp eps_r` for `tf-eph` and
-   `imp`; when a `.froh` file supplies `eps_r`, a `0.0 0.0` placeholder is
-   accepted. The energy step in `epic.in` must equal the BoltzTraP step
-   `0.0002*rytoev` in eV (negative valence, positive conduction); `tau.epic`
-   checks this.
+   p-type). Line 6 is `crta`, `eph`, `tf-eph`, or `imp`; append `-alloy`
+   (`eph-alloy`, `tf-eph-alloy`, `imp-alloy`) to add elastic
+   Murphy-Armando/Fahy alloy scattering. For `-alloy` modes add one line
+   containing `x_Ge` in `[0,1]` immediately after line 8 (`eph-alloy`) or
+   after line 9 (`tf-eph-alloy`/`imp-alloy`); alloy modes require `gs=2`.
+   Line 8 is the optional `.froh` filename. Line 9 provides `n_imp eps_r`
+   for `tf-eph` and `imp`; when a `.froh` file supplies `eps_r`, a
+   `0.0 0.0` placeholder is accepted. The energy step in `epic.in` must
+   equal the BoltzTraP step `0.0002*rytoev` in eV (negative valence,
+   positive conduction); `tau.epic` checks this. Alloy rates are written to
+   `prefix.invtau_alloy.dat` (intravalley, Delta-g, Delta-f, total) and
+   added to the total SMRTA rate before solving transport.
 
 ## Functional/VCA/SOC notes
 
@@ -214,3 +220,11 @@ the condensed sequence is:
   does not emit `tau.dat`/`invtau.dat`; its sigma, mobility, PF and kappa are
   per unit relaxation time (the file headers say so). Full SOC DFPT still
   requires a fully relativistic pseudopotential and a production test.
+- Alloy scattering uses the published M-A/F parameterizations (PRL 97,
+  096606 (2006); PRB 75, 155201 (2007)), not r2SCAN supercell
+  re-extraction. Electron rates include Delta intravalley and Delta-g/f
+  intervalley channels with the 6-valley-weighted BoltzTraP DOS for Si-rich
+  `x_Ge <= 0.30`; Delta-L/L channels and strain-induced valley splitting are
+  not included. Hole rates use the scalar-relativistic (SOC-off) fit and
+  the total LH+HH DOS from `transdos`. The model requires `gs=2` and
+  `crta-alloy` is rejected.

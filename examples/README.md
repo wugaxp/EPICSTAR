@@ -41,6 +41,13 @@ the output format and the remaining workflow are unchanged.  Compare the
 Gaussian and tetrahedron results on the same k mesh, especially near band
 edges (see `docs/AUDIT.md` and `docs/WORKFLOW.md`).
 
+`examples/Si/boltztrap/tau.alloy.in` demonstrates the optional
+Murphy-Armando/Fahy (`eph-alloy`) transport mode.  Its `x_Ge=0.05` value is a
+syntax/model example on the Si benchmark data, not a converged SiGe VCA
+production result; use the composition-specific VCA structure/volume and
+`x_Ge` for actual Si1-xGex calculations.  The alloy rate table is written to
+`prefix.invtau_alloy.dat` (see `docs/WORKFLOW.md` for the model and limits).
+
 ## Benchmark reference files
 
 The benchmark archives were produced with the original upstream QE 6.3

@@ -215,6 +215,99 @@ Known limitations/caveats of tetrahedron mode:
   `nmodes^2 * ne * (2*ndemax-1) * 16` bytes for `sum_q`; large `ne`,
   `ndemax`, and thread counts should be checked against available RAM.
 
+## 2d. Murphy-Armando/Fahy alloy scattering (2026-12-21)
+
+`tau.epic.x` now supports optional elastic alloy scattering for Si1-xGex via
+the `-alloy` suffix on the SMRTA mode name:
+
+- `eph-alloy`: intrinsic electron-phonon + alloy;
+- `tf-eph-alloy`: Thomas-Fermi-screened electron-phonon + alloy;
+- `imp-alloy`: Thomas-Fermi-screened electron-phonon + impurity + alloy;
+- `crta-alloy` is rejected because CRTA is defined per unit relaxation time.
+
+For `-alloy` modes one additional line specifies the Ge mole fraction `x_Ge`
+in `[0,1]`, placed after line 8 for `eph-alloy` or after line 9 for
+`tf-eph-alloy`/`imp-alloy`. Old inputs without the suffix are unchanged. The
+mode requires scalar spin degeneracy `gs=2` (SOC off). The model uses the
+published Murphy-Armando/Fahy parameterizations, not a new r2SCAN supercell
+extraction:
+
+- Conduction electrons (Delta valleys): PRL 97, 096606 (2006), Eq. (1) and
+  Table II. With the six equivalent Delta valleys,
+  `rho_Delta,total = 6 rho_valley`, summing one intravalley, one g-type
+  (opposite), and four f-type (perpendicular) final valleys gives
+  `(V_Delta^2 + V_Delta_g^2 + 4 V_Delta_f^2) * rho_Delta,total / 6` with the
+  `2*pi/hbar` prefactor. The code uses the spin-resolved BoltzTraP DOS
+  (`transdos` is states/Ry/spin; the existing `gs` conversion is retained).
+- Valence holes: PRB 75, 155201 (2007), Eq. (6), using the
+  scalar-relativistic (SOC-off) fit
+  `dV = 0.1250 x^2 - 0.0787 x + 0.6992 eV` and the full LH+HH DOS from
+  `transdos` per spin. The light- and heavy-hole angular factor is already
+  contained in the `pi/hbar` prefactor of that equation.
+- The per-atom volume is `a0^3/8 = volume/2` for the two-atom primitive
+  diamond cell. The composition factor `x(1-x)` is applied once. The
+  resulting rates are stored in `prefix.invtau_alloy.dat` with columns
+  `mu (eV)`, `E (eV)`, `P_intra`, `P_inter_g`, `P_inter_f`, `P_total` in
+  s^-1 (for holes `P_intra = P_total` and the intervalley columns are zero).
+- Elastic alloy rates are added to the total SMRTA rate
+  (`1/tau = sum_i 1/tau_i`) before computing the transport distribution;
+  they are not combined by adding mobilities. The rates are evaluated in
+  the nondegenerate/low-density elastic limit and are independent of
+  chemical potential.
+
+Validation performed:
+
+- A direct Python re-implementation of both parameterizations using the
+  shipped Si benchmark `transdos` reproduced selected valence and conduction
+  `invtau_alloy.dat` rates to `< 2e-8` relative (limited by the 8-digit
+  output columns). The conduction channel fractions followed the
+  `V_Delta^2 : V_Delta_g^2 : 4 V_Delta_f^2` weights.
+- For `x_Ge=0`, all alloy rates are exactly zero; `tau.dat` and the
+  combined mobility are identical to the non-alloy `eph` run on the same
+  benchmark files. For `x_Ge=0.05` and `x_Ge=0.30` on the Si benchmark,
+  the combined 300 K mobility at `mu=6.5 eV` changes from
+  `0.1467 m^2/V/s` (`eph`) to `0.1073` and `0.05688 m^2/V/s`,
+  respectively, with the expected monotonic decrease. These are
+  syntax/model regression checks on the benchmark data, not production
+  SiGe results.
+- The alloy rate output is consistent with the change in total inverse
+  lifetime `1/tau(x) - 1/tau(0)` to the printed precision. Invalid cases
+  (missing composition, `x_Ge` outside `[0,1]`, `gs != 2`, and
+  `crta-alloy`) stop with nonzero exit codes and explicit diagnostics.
+  `imp-alloy` was exercised on the fixed-doping benchmark input.
+
+Known limitations of this alloy model:
+
+- The published parameterizations are LDA/GW supercell fits, not r2SCAN
+  matrix elements; changing the functional does not re-extract `V_Delta`,
+  `V_Delta_g`, `V_Delta_f`, or `dV`.
+- The electron model is intended for Si-rich, unstrained alloys
+  (`x_Ge <= 0.30`) with six degenerate Delta valleys. The Delta-L/L
+  channels near the Delta-L crossover, strain-induced valley splitting, and
+  valley-resolved DOS weighting are not included; the code warns for
+  `x_Ge > 0.30`. Holes use the scalar-relativistic (SOC-off) fit and the
+  total LH+HH DOS; split-off-band and SOC-specific spinor treatment require
+  a future extension.
+- The alloy rate is a scalar energy-dependent elastic rate in the existing
+  SMRTA framework. It does not add a k-resolved collision kernel; the
+  intentionally lightweight implementation preserves EPIC STAR's optical-
+  phonon energy-averaging workflow and avoids introducing k-resolved RTA/ITA
+  or Wannier overhead at this stage.
+- The input-validity checks use nonzero `stop 1`; the existing legacy
+  `stop 'message'` error paths elsewhere in `tau.epic.x` are unchanged.
+
+References:
+
+- F. Murphy-Armando and S. Fahy, "First-Principles Calculation of Alloy
+  Scattering in GexSi1-x," *Phys. Rev. Lett.* **97**, 096606 (2006),
+  <https://doi.org/10.1103/PhysRevLett.97.096606>.
+- S. Joyce, F. Murphy-Armando, and S. Fahy, "First-principles calculation
+  of p-type alloy scattering in Si1-xGex," *Phys. Rev. B* **75**, 155201
+  (2007), <https://doi.org/10.1103/PhysRevB.75.155201>.
+- F. Murphy-Armando and S. Fahy, "First-principles calculation of
+  carrier-phonon scattering in n-type Si1-xGex alloys," *Phys. Rev. B*
+  **78**, 035202 (2008), <https://doi.org/10.1103/PhysRevB.78.035202>.
+
 ## 3. Remaining performance bottlenecks and recommendations
 
 These are measured or directly evident from the current implementation; they
