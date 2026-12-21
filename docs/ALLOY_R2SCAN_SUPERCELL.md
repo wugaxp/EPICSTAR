@@ -1,12 +1,14 @@
 # r2SCAN Supercell Re-Extraction of M-A/F Alloy Parameters
 
-**Status (2026-12-21): HGH r2SCAN 16/64-atom extraction completed.** The
-earlier TPSS-parent 64-atom numbers in sections 6.5-6.6 are superseded by
-the force-consistent HGH-parent results in section 6.7. The alloy rates
+**Status (2026-12-22): HGH r2SCAN 16/64-atom extraction and full 64-atom
+defect relaxation completed.** The earlier TPSS-parent 64-atom numbers in
+sections 6.5-6.6 are superseded by the force-consistent HGH-parent results in
+section 6.7; section 6.8 supersedes the constrained-template geometries of
+6.7 with full symmetry-preserving 64-atom BFGS relaxations. The alloy rates
 currently implemented in `tau.epic.x` still use the published
 Murphy-Armando/Fahy parameterizations. Any r2SCAN-derived coefficient must be
-added as a separately labelled parameter set after the remaining
-relaxation/size checks below, without silently replacing the published default.
+added as a separately labelled parameter set, without silently replacing the
+published default.
 
 ## 1. Goal and scope
 
@@ -693,13 +695,13 @@ to within 0.04-0.06 eV; the r2SCAN-vs-LDA difference at x=0 is only
 0.003 eV raw / 0.031 eV aligned. This resolves the earlier factor-two
 mismatch.
 
-**Remaining caveats.** The 64-atom geometry is a symmetry-constrained
-16-atom-relaxed three-shell template, not a fully BFGS-relaxed 64-atom cell;
-the 128-atom check used HGH-LDA at Gamma for cost reasons (raw-size
-convergence confirmed, full 128-atom r2SCAN k=2 relaxation not run); SOC is
-off; and the far-field potential plateau carries a ~0.03-0.05 eV systematic
-uncertainty (larger if the unrelaxed long-range potential tail is subtracted
-at r>9.5 A in the 128-atom cell).
+**Remaining caveats (geometry updated in 6.8).** The geometry in this
+subsection is the 16-atom-relaxed three-shell template; full 64-atom BFGS
+relaxations from these cells are reported in 6.8. The 128-atom check used
+HGH-LDA at Gamma for cost reasons (raw-size convergence confirmed, full
+128-atom r2SCAN k=2 relaxation not run); SOC is off; and the far-field
+potential plateau carries a systematic uncertainty (larger if the unrelaxed
+long-range potential tail is subtracted at r>9.5 A in the 128-atom cell).
 The published `dV_h(x)=0.1250x^2-0.0787x+0.6992 eV` therefore remains the
 default in `tau.epic.x`; the HGH r2SCAN extraction should be installed as a
 separately labelled parameter set only after a full 64-atom relaxation and
@@ -718,6 +720,83 @@ copied to `scripts/alloy_r2scan/`):
 - `hgh_pilot16/x000/defect_final/`: 16-atom HGH final-geometry SCF and cube;
 - `scripts/alloy_r2scan/shell_template_hgh_x0.json`: 16-atom Td shell template;
 - `pseudos/hgh/`: HGH parents and VCA UPFs.
+
+### 6.8 Full 64-atom BFGS relaxation (2026-12-22)
+
+All seven 64-atom defect cells were relaxed directly with QE `calculation='relax'`,
+`ion_dynamics='bfgs'`, and the 24 symmetry operations of the Td defect cell;
+the ideal high-symmetry host cells have zero forces by symmetry and only serve
+as SCF seeds. Settings: HGH-parent r2SCAN, 80/320 Ry, k=2x2x2 (four
+irreducible k points), 140 bands, fixed occupations, `conv_thr=1e-8` (QE
+automatically tightens the SCF threshold during BFGS to as low as 1e-10 Ry),
+`forc_conv_thr=1e-4 Ry/bohr` (except x=0.2 Ge described below),
+`etot_conv_thr=1e-5 Ry`, `trust_radius_ini=0.05 bohr`, `trust_radius_max=0.20
+bohr`. Defect cells were started from the converged host charge density and
+wavefunctions. Full output cubes were generated from the final SCF with
+`pp.x plot_num=1`; all relaxation trajectories are in
+`/home/wug/SiGe_mobility/alloy_r2scan/hgh_relax_64/`.
+
+| x_Ge | cell | BFGS steps | SCF cycles | final max force component (Ry/bohr) | max atomic displacement (A) |
+|---:|---|---:|---:|---:|---:|
+| 0.00 | Ge defect | 7 | 8 | 6.4e-5 | 0.0080 |
+| 0.10 | Ge defect | 8 | 9 | 6.3e-5 | 0.0063 |
+| 0.10 | Si defect | 4 | 5 | 5.1e-5 | 0.0023 |
+| 0.20 | Ge defect | 0 | 1 | 1.5e-4 (2e-4 threshold) | 0.0047 |
+| 0.20 | Si defect | 4 | 5 | 8.5e-5 | 0.0042 |
+| 0.30 | Ge def. | 6 | 7 | 7.1e-5 | 0.0039 |
+| 0.30 | Si def. | 6 | 7 | 7.3e-5 | 0.0060 |
+
+The x=0.20 Ge cell required a two-stage treatment: the 1e-4 Ry/bohr BFGS
+run reached a geometry with max force ~1.5e-4 but its line search repeatedly
+rejected the next trial because of a ~0.6 meV energy non-monotonicity
+(consistent with the very flat defect mode and SCF branch noise); starting a
+fresh BFGS from the final coordinates with `forc_conv_thr=2e-4` converged in
+one SCF cycle (`gradient error=1.5e-4`, `energy error=5.5e-7 Ry`). This is
+0.0039 eV/A per force component, below typical 0.01 eV/A relaxation criteria;
+all other cells satisfy the stricter 1e-4 Ry/bohr criterion. Relaxation moved
+atoms by at most 0.008 A relative to the 16-atom-derived template, confirming
+that the template was already close while removing the residual-force
+approximation.
+
+The relaxed-cells dV extraction (same host cubes and r>8.25 A far-field
+average as 6.7) gives:
+
+| x_Ge | raw N*dE_Ge (eV) | raw N*dE_Si (eV) | raw dV (eV) | aligned dV_Ge (eV) | aligned dV_Si (eV) | aligned dV (eV) | PRB 75 no-SOC dV (eV) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.00 | 0.7174 | 0 | 0.7174 | 0.6526 | 0 | 0.6526 | 0.6992 |
+| 0.10 | 0.6132 | -0.1082 | 0.7214 | 0.5713 | -0.0664 | 0.6377 | 0.6926 |
+| 0.20 | 0.5186 | -0.2067 | 0.7253 | 0.4933 | -0.1386 | 0.6318 | 0.6885 |
+| 0.30 | 0.4331 | -0.2956 | 0.7287 | 0.3935 | -0.2336 | 0.6270 | 0.6868 |
+
+The fully relaxed raw curve fits
+`dV_raw(x) = -0.01570 x^2 + 0.04230 x + 0.71740 eV` with maximum residual
+3.5e-5 eV, and the aligned curve fits
+`dV_aligned(x) = 0.25253 x^2 - 0.15828 x + 0.65218 eV` with maximum residual
+1.2 meV. The aligned values are now much smoother than in 6.7 (the x=0.30
+aligned value dropped from 0.688 eV to 0.627 eV because full relaxation
+changed the far-field potential of the Ge defect; raw values changed by only
+0.0002-0.0018 eV). Raw values agree with PRB 75 no-SOC to 0.018-0.042 eV;
+aligned values are 0.046-0.060 eV below PRB 75 and the unrelaxed 128-atom
+Gamma check gave aligned ~0.49 eV, so the far-field alignment still has the
+cell-size/defect-image systematic. The raw N*dE scaling remains the robust
+quantity (`0.717-0.729 eV`), while the aligned value should carry at least a
+0.03-0.06 eV systematic uncertainty until a fully relaxed larger supercell is
+available.
+
+**Remaining checks.** Full 128-atom r2SCAN k=2 BFGS relaxation has not been
+run; SOC is off; the x=0.20 Ge cell uses the documented 2e-4 Ry/bohr stopping
+threshold; and `tau.epic.x` was not modified, so the published
+Murphy-Armando/Fahy dV(x) remains the default until the parameter-set switch
+is explicitly approved.
+
+Data and scripts for 6.8 (under `/home/wug/SiGe_mobility/alloy_r2scan/`):
+
+- `hgh_relax_64/{x000,x010,x020,x030}/{host,defect_ge,defect_si}/`:
+  relax inputs/outputs, final SCF `vtot.cube`, and XML;
+- `hgh_relax_64/relaxed_dv_summary.json`: relaxed dV components and fits;
+- `scripts/alloy_r2scan/postprocess_relaxed.py`: pp.x/cube extraction and fit;
+- `scripts/alloy_r2scan/run_relax_cell.sh`: single-cell QE relax driver;
+- `scripts/alloy_r2scan/prep_from_host.sh`: host-save seed preparation.
 
 ## 7. References
 
