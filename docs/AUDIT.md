@@ -280,7 +280,10 @@ Known limitations of this alloy model:
 
 - The published parameterizations are LDA/GW supercell fits, not r2SCAN
   matrix elements; changing the functional does not re-extract `V_Delta`,
-  `V_Delta_g`, `V_Delta_f`, or `dV`.
+  `V_Delta_g`, `V_Delta_f`, or `dV`. A plan for re-extracting the p-type `dV`
+  with r2SCAN `pw.x` supercells is documented in
+  [`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md); supercell results
+  are not yet available and the published coefficients remain the default.
 - The electron model is intended for Si-rich, unstrained alloys
   (`x_Ge <= 0.30`) with six degenerate Delta valleys. The Delta-L/L
   channels near the Delta-L crossover, strain-induced valley splitting, and
@@ -360,7 +363,10 @@ informed.
 
 - **Pure r2SCAN DFPT is not available in QE 8.** The mixed-functional
   workflow (PBE DFPT/EPA + r2SCAN NSCF eigenvalues through `--epa-eig`) is
-  implemented and documented; it must be reported as mixed-functional.
+  implemented and documented; it must be reported as mixed-functional. The
+  static/relaxation `pw.x` r2SCAN supercell route for re-extracting the p-type
+  alloy `dV` parameter is planned separately and does not require `ph.x`; see
+  [`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md).
 - **Full SOC production runs require fully relativistic pseudopotentials.**
   Converter SOC/noncollinear handling and `epic.x`/`tau.epic.x` `nspin=4`
   paths are implemented and smoke/coverage-tested; the current Si scalar

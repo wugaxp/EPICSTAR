@@ -6,7 +6,9 @@ The upstream `src/qe-6.3-EPIC.patch` is kept for reference only; do not apply
 it to QE 8. For the complete step-by-step workflow see
 [`docs/WORKFLOW.md`](docs/WORKFLOW.md). For the audit findings, bug fixes,
 validation evidence, and remaining performance bottlenecks see
-[`docs/AUDIT.md`](docs/AUDIT.md).
+[`docs/AUDIT.md`](docs/AUDIT.md). The planned r2SCAN supercell re-extraction
+of the p-type M-A/F `dV` parameter is documented in
+[`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md).
 
 ## Files added by the port
 
@@ -158,9 +160,12 @@ the condensed sequence is:
 
 - **r2SCAN:** QE 8's `ph.x` still stops for meta-GGA functionals (the phonon
   derivative of the meta-GGA potential is not implemented in this tree). The
-  supported r2SCAN workflow is the mixed one: PBE DFPT/`epa.k` + r2SCAN dense
-  band eigenvalues via `qe2boltz-epic.py --epa-eig` and line 7 of `epic.x`.
-  Treat the resulting mobility as mixed-functional, not pure r2SCAN DFPT.
+  supported r2SCAN transport workflow is the mixed one: PBE DFPT/`epa.k` +
+  r2SCAN dense band eigenvalues via `qe2boltz-epic.py --epa-eig` and line 7
+  of `epic.x`. Treat the resulting mobility as mixed-functional, not pure
+  r2SCAN DFPT. Static/relaxation `pw.x` r2SCAN supercells do not use `ph.x`
+  and are planned for re-extracting the p-type alloy `dV` parameter; see
+  [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md).
 - **VCA:** generate the VCA UPF with `virtual_v2.x` from two pseudopotentials
   with compatible valence/projector structure. `qe2boltz-epic.py` reads the
   fractional `number of electrons` as a real BoltzTraP `nval`; BoltzTraP's
@@ -220,11 +225,14 @@ the condensed sequence is:
   does not emit `tau.dat`/`invtau.dat`; its sigma, mobility, PF and kappa are
   per unit relaxation time (the file headers say so). Full SOC DFPT still
   requires a fully relativistic pseudopotential and a production test.
-- Alloy scattering uses the published M-A/F parameterizations (PRL 97,
-  096606 (2006); PRB 75, 155201 (2007)), not r2SCAN supercell
+- Alloy scattering currently uses the published M-A/F parameterizations
+  (PRL 97, 096606 (2006); PRB 75, 155201 (2007)), not r2SCAN supercell
   re-extraction. Electron rates include Delta intravalley and Delta-g/f
   intervalley channels with the 6-valley-weighted BoltzTraP DOS for Si-rich
   `x_Ge <= 0.30`; Delta-L/L channels and strain-induced valley splitting are
   not included. Hole rates use the scalar-relativistic (SOC-off) fit and
   the total LH+HH DOS from `transdos`. The model requires `gs=2` and
-  `crta-alloy` is rejected.
+  `crta-alloy` is rejected. The planned r2SCAN `pw.x` supercell route for
+  the p-type `dV` parameter is documented in
+  [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md); the
+  published coefficients remain the default until the new fit is validated.

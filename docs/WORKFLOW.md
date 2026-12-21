@@ -459,6 +459,31 @@ parameterizations of Murphy-Armando, Fahy, and co-workers for Si1-xGex:
   splitting, Delta-L/L scattering, and r2SCAN-specific supercell
   re-extraction are outside this parameterized model.
 
+#### Re-extracting the p-type `dV` parameter with r2SCAN supercells
+
+The published M-A/F parameters remain the default. A separate planned route
+uses QE `pw.x` r2SCAN supercells to re-extract the p-type matrix element `dV`
+following PRB 75, 155201 (2007), Eq. (4) and Eq. (6):
+
+1. Validate matched scalar-relativistic Si/Ge pseudopotentials and generate
+   the VCA host UPF with `virtual_v2.x`; run a 2-atom Si/Ge/VCA check with
+   `input_dft='r2scan'` and Libxc enabled.
+2. Relax substitutional Si/Ge defect supercells and their VCA hosts with
+   `pw.x` (no `ph.x` step is involved, so the QE 8 meta-GGA `ph.x` guard is
+   not triggered).
+3. Extract the aligned VBM shift `dE^A`, form
+   `dV^A ≈ N dE^A` and `dV(x) = dV^Ge(x) - dV^Si(x)`.
+4. Validate with a reference-functional comparison against the PRB 75 no-SOC
+   trend, then converge cutoff, k grid, relaxation, potential alignment, and
+   supercell size (16-atom pilot, 64-atom production, 128-atom spot check).
+5. Fit `dV(x)` and add it only as a separately labelled optional parameter set
+   in `tau.epic.x` after the checks pass.
+
+The complete planned protocol, current status, equations, workspace layout,
+and acceptance checks are in
+[`docs/ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md). The coefficients
+in `tau.epic.x` must not be changed before those checks are complete.
+
 References:
 
 - F. Murphy-Armando and S. Fahy, *Phys. Rev. Lett.* **97**, 096606 (2006),
@@ -499,7 +524,10 @@ mixed-functional workflow:
 The resulting Eliashberg functions combine PBE electron-phonon matrix
 elements with r2SCAN band energies. Label the result as a mixed-functional
 result, not as a pure r2SCAN DFPT calculation. A pure r2SCAN phonon
-calculation requires implementing meta-GGA DFPT in QE itself.
+calculation requires implementing meta-GGA DFPT in QE itself. Static and
+relaxation `pw.x` r2SCAN supercells are supported and are planned for the
+alloy-parameter re-extraction route described in
+[`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md).
 
 ### SOC
 

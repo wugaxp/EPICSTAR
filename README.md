@@ -208,6 +208,12 @@ channels near the Delta-L crossover. The calculations are parameterized
 from the published LDA/GW supercell results, not re-extracted with r2SCAN;
 hole rates use the published no-SOC fit.
 
+The planned r2SCAN supercell re-extraction route for the p-type `dV`
+parameter (relaxation and electronic SCF with `pw.x`) is documented in
+[`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md).
+Supercell results are not yet available; the published coefficients remain
+the default until the new fit passes the checks in that document.
+
 ### Output files and conventions
 
 `epic.x` generates `prefix.epic.g2` (generalized Eliashberg function),
