@@ -236,3 +236,5 @@ the condensed sequence is:
   the p-type `dV` parameter is documented in
   [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md); the
   published coefficients remain the default until the new fit is validated.
+  Preliminary 16-atom x=0 pilot numbers are included there and are not yet
+  production parameters.

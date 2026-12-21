@@ -210,9 +210,10 @@ hole rates use the published no-SOC fit.
 
 The planned r2SCAN supercell re-extraction route for the p-type `dV`
 parameter (relaxation and electronic SCF with `pw.x`) is documented in
-[`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md).
-Supercell results are not yet available; the published coefficients remain
-the default until the new fit passes the checks in that document.
+[`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md), including
+preliminary 16-atom x=0 pilot numbers and the remaining convergence checks.
+The published coefficients remain the default until a new fit passes those
+checks.
 
 ### Output files and conventions
 

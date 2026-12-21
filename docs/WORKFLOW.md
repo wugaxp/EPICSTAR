@@ -476,13 +476,16 @@ following PRB 75, 155201 (2007), Eq. (4) and Eq. (6):
 4. Validate with a reference-functional comparison against the PRB 75 no-SOC
    trend, then converge cutoff, k grid, relaxation, potential alignment, and
    supercell size (16-atom pilot, 64-atom production, 128-atom spot check).
-5. Fit `dV(x)` and add it only as a separately labelled optional parameter set
-   in `tau.epic.x` after the checks pass.
+5. Fit `dV(x)` on the agreed composition points `x=0.0, 0.1, 0.2, 0.3` and add
+   it only as a separately labelled optional parameter set in `tau.epic.x`
+   after the checks pass.
 
 The complete planned protocol, current status, equations, workspace layout,
 and acceptance checks are in
-[`docs/ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md). The coefficients
-in `tau.epic.x` must not be changed before those checks are complete.
+[`docs/ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md). Preliminary
+16-atom x=0 pilot numbers and the remaining convergence checks are recorded
+there; the coefficients in `tau.epic.x` must not be changed before those
+checks are complete.
 
 References:
 

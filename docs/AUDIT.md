@@ -282,8 +282,9 @@ Known limitations of this alloy model:
   matrix elements; changing the functional does not re-extract `V_Delta`,
   `V_Delta_g`, `V_Delta_f`, or `dV`. A plan for re-extracting the p-type `dV`
   with r2SCAN `pw.x` supercells is documented in
-  [`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md); supercell results
-  are not yet available and the published coefficients remain the default.
+  [`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md); preliminary
+  16-atom x=0 pilot results are recorded there, but the production fit is not
+  yet available and the published coefficients remain the default.
 - The electron model is intended for Si-rich, unstrained alloys
   (`x_Ge <= 0.30`) with six degenerate Delta valleys. The Delta-L/L
   channels near the Delta-L crossover, strain-induced valley splitting, and
