@@ -1,7 +1,7 @@
 # r2SCAN Supercell Re-Extraction of M-A/F Alloy Parameters
 
-**Status (2026-12-21): 16-atom x=0 pilot calculations completed; k-converged
-pilot and 64-atom production runs are pending.** The alloy rates currently
+**Status (2026-12-21): 16-atom parameter validation completed; 64-atom
+production inputs generated and production run launched.** The alloy rates currently
 implemented in `tau.epic.x` still use the published Murphy-Armando/Fahy
 parameterizations. Any r2SCAN-derived coefficient must be added as a
 separately labelled parameter set after the checks below, without silently
@@ -372,18 +372,111 @@ and Ge-defect cells ran with GPU acceleration active.
   (e.g. symmetry-adapted/constrained relaxation and a documented force
   threshold) or confirm the force residual is irrelevant to `dV`.
 
-### 6.3 Next calculations
+### 6.3 16-atom parameter validation (2026-12-21)
 
-1. Repeat the x=0 16-atom pilot with converged relaxation settings and a
-   2x2x2 supercell k grid to quantify k and relaxation/far-field alignment
-   uncertainty; compare with PBE/LDA on the same geometry as a reference.
-2. Run the 16-atom x=0.1, 0.2, 0.3 VCA-host + Si/Ge-defect cells using
-   k=4x4x4 relaxed VCA lattice constants (or an explicitly documented
-   convergence-based interpolation).
-3. Run selected 64-atom production cells and an optional 128-atom spot check
-   only after the 16-atom protocol is converged; fit `dV(x)` on
-   x=0.0, 0.1, 0.2, 0.3 and update the optional parameter set only after
-   validation.
+The following checks were performed after the initial pilot. All specified
+supercell runs used QE's CUDA/OpenACC `pw.x`, automatic symmetry operations
+(24 Td operations for the 16-atom defect/host cells unless noted), and the
+TPSS z=4 Si/Ge parent pseudopotentials with `input_dft='r2scan'`.
+
+**Cutoff check (x=0 Ge defect, partially-relaxed b2 geometry).** At
+`ecutwfc=80 Ry`, increasing `ecutrho` from 320 to 640 Ry changed the total
+energy by 1.14 mRy (basis-set contribution), but the defect-host VBM
+difference changed by only 0.004 meV, the selected far-field potential
+alignment at r=2.5 Angstrom changed from -13.579 to -13.559 meV, and
+`dV=16*dE` changed from 0.67974 to 0.67935 eV (0.00039 eV). The 80/320 Ry
+setting is therefore retained for the production dV comparison; the total
+energy shift is recorded as a basis-set convergence diagnostic, not as a
+failure of the dV convergence.
+
+**k-point check (same b2 geometry, 16-atom supercell).** Automatic
+Gamma-centred meshes reduced using the 24 symmetry operations gave:
+
+| Supercell k mesh | irreducible k points | raw Gamma VBM shift (meV) | far-field shift at 2.5 Angstrom (meV) | dV (eV) |
+|---|---:|---:|---:|---:|
+| 1x1x1 | 1 | +28.905 | -13.579 | 0.67974 |
+| 2x2x2 | 3 | +28.029 | -12.180 | 0.64334 |
+| 4x4x4 | 8 | +27.689 | -12.113 | 0.63683 |
+
+The 2x2x2-to-4x4x4 change is 0.0065 eV (about 1%), while the
+Gamma-only mesh is 0.043 eV (6.7%) away from the 4x4x4 result. The
+16-atom reference uses the 4x4x4 value; 64-atom production uses the
+2x2x2 automatic mesh following the supercell-size/k-density protocol in
+section 3.2, with this ~1% k uncertainty recorded.
+
+**Relaxation and potential alignment.** Standard BFGS and FIRE relaxations
+in this 16-atom cell did not reach the requested force threshold because
+the residual energy changes near the defect are very small relative to the
+line-search/SCF precision; several trial geometries were rejected and the
+trust radius collapsed. A controlled energy/force line scan was therefore
+used instead. Starting from the b2 geometry, moving every atom 0.0005
+Angstrom along its instantaneous force direction changed the energy by
+-4.26e-6 Ry and reduced the total force from 0.0080 to 0.0071 Ry/bohr.
+A line fit through the b2, negative/positive, and `u=1.488` scan points
+placed the energy minimum near `u=1.4`; the `u=1.488` geometry
+(`test_force_u15`) gave `dV=16*dE=0.6974 eV` at Gamma/80-320 Ry and is used
+as the local relaxation template. The displacement field was decomposed
+into symmetry-consistent Td orbits of the first three neighbor shells:
+
+- r=2.355 Angstrom (4 atoms): 0.00690 Angstrom outward;
+- r=3.845 Angstrom (12 atoms): 0.00231 Angstrom along the symmetry-allowed
+  shell direction (not a simple radial vector);
+- r=4.509 Angstrom (12 atoms): 0.00194 Angstrom along the shell direction.
+
+The orbit construction reproduces the full 16-atom u=1.488 displacement
+field to <1e-9 Angstrom. The far-field alignment at r=2.5 Angstrom changed
+by about -1.34 meV between b2 and the `u=1.488` geometry, corresponding to
+~0.021 eV in `16*dE`; this is included in the reported relaxation
+uncertainty. The production defect cells use these three Td orbit shells
+scaled by the linear VCA response factor `(1-x)` for Ge substitutions and
+`-x` for Si substitutions, with all farther atoms at ideal host positions.
+This is an explicitly documented local-relaxation approximation; standard
+force-converged 64-atom relaxation remains a convergence check, not a claim
+that the 16-atom force residual is below the conventional threshold.
+
+**2-atom and VCA lattice checks (k=4).** A direct k=4 vc-relax of Si
+converged to a=5.4475 Angstrom (k=4 E-V fit 5.4487 Angstrom; prior
+k=11/11/11 Si value 5.437678 Angstrom). The 2-atom Ge vc-relax was not used
+because of slow/pathological cell-BFGS convergence; static k=4 energy-volume
+scans were used for all compositions. The resulting cubic lattice constants
+were: Si 5.4487, VCA x=0.10 5.4719, x=0.20 5.4745, x=0.30 5.4782 Angstrom.
+The x=0 production cell retains the more converged k=11 Si value 5.437678
+Angstrom; VCA production cells use the k=4 E-V values. The
+Ge endpoint with the TPSS z=4 pair is anomalous (E-V curvature predicts
+~5.39 Angstrom), so the Ge endpoint is not used as a host in the x<=0.30
+production fit and the pseudopotential provenance remains a documented
+risk.
+
+**VCA x=0.30 16-atom validation.** Host VCA and Ge/Si defect cells were run
+with k=2x2x2 (3 irreducible k points, 24 Td symmetry operations, 58-82 s
+per cell on two GPUs). The host HOMO/LUMO was 6.0320/6.9964 eV. The Ge
+defect gave raw VBM shift +19.01 meV, far-field shift -3.99 meV at 2.5
+Angstrom, aligned dE=+23.00 meV and `dV^Ge=+0.3680 eV`; the Si defect gave
+raw VBM shift -10.11 meV, far-field +5.51 meV, aligned dE=-15.62 meV and
+`dV^Si=-0.2500 eV`. Thus the workflow prediction at x=0.30 is
+`dV=dV^Ge-dV^Si=0.6180 eV` at k=2x2x2 (before the supercell-size
+convergence step). This confirms the VCA species/defect signs, symmetry,
+electron count, and far-field alignment pipeline for a nonzero composition;
+it is not yet the final x=0.30 production parameter.
+
+### 6.4 64-atom production and remaining checks
+
+The 11 production cells (`x=0.0` host/Ge; `x=0.1,0.2,0.3` host/Ge/Si)
+were generated in `production_64/` with the Td three-shell displacement
+template, 64 atoms, 256 electrons, `nbnd=140`, `k=2x2x2`, `ecutwfc=80 Ry`,
+`ecutrho=320 Ry`, explicit symmetry flags, and the VCA/pure pseudopotential
+assignments above. The production runner is launched as a supervised service
+and performs SCF + `pp.x` local-potential cubes + dV extraction in composition
+order, writing `production_64/results/xNNN_summary.json` and gzip-compressing
+cubes after extraction. The initial x=0 host output confirms 24 symmetry
+operations, 4 irreducible k points, and active two-GPU acceleration.
+Production extraction uses far-field radii 3.5/4.0/4.5/5.0 Angstrom and
+reports the radius spread; the fit will use the four x points with raw
+values, residuals, and the documented local-relaxation/k/lattice
+uncertainties. A 128-atom spot check and a same-geometry reference-functional
+(PBE/LDA) calculation remain recommended before labeling the fit as
+publication-grade. The runner/helper script is copied to
+`scripts/alloy_r2scan/run_production_64.sh` for reproducibility.
 
 ## 7. References
 

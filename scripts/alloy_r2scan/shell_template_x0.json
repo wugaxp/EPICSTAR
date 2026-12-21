@@ -1,0 +1,51 @@
+{
+  "description": "Symmetry-consistent 16-atom x=0 r2SCAN u=1.488 radial-shell displacement template; Td orbits of Cartesian r_rep/u_rep.",
+  "a0_angstrom": 5.437678,
+  "shells": {
+    "shell1": {
+      "representative_atom_index_0based": 1,
+      "representative_atom_1based": 2,
+      "distance_angstrom": 2.3545836427998794,
+      "r_rep_cart_angstrom": [
+        1.3594195,
+        1.3594195,
+        1.3594195
+      ],
+      "u_rep_cart_angstrom": [
+        0.003984736963613718,
+        0.003984736963613718,
+        0.003984736963613718
+      ]
+    },
+    "shell2": {
+      "representative_atom_index_0based": 2,
+      "representative_atom_1based": 3,
+      "distance_angstrom": 3.8450189877089036,
+      "r_rep_cart_angstrom": [
+        -2.718839,
+        -2.718839,
+        0.0
+      ],
+      "u_rep_cart_angstrom": [
+        1.3639263329867646e-16,
+        1.3639263329867646e-16,
+        0.002313628673118
+      ]
+    },
+    "shell3": {
+      "representative_atom_index_0based": 7,
+      "representative_atom_1based": 8,
+      "distance_angstrom": 4.508684414192542,
+      "r_rep_cart_angstrom": [
+        1.3594194999999996,
+        4.0782585,
+        -1.3594195000000002
+      ],
+      "u_rep_cart_angstrom": [
+        0.0011215058620013486,
+        -0.001121504230698342,
+        -0.001121504230698342
+      ]
+    }
+  }
+}
