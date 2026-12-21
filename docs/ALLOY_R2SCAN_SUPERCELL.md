@@ -468,7 +468,11 @@ template, 64 atoms, 256 electrons, `nbnd=140`, `k=2x2x2`, `ecutwfc=80 Ry`,
 assignments above. The production runner is launched as a supervised service
 and performs SCF + `pp.x` local-potential cubes + dV extraction in composition
 order, writing `production_64/results/xNNN_summary.json` and gzip-compressing
-cubes after extraction. The initial x=0 host output confirms 24 symmetry
+cubes after extraction. A second supervised watcher
+(`production_64/finalize_when_ready.sh`, copied to
+`scripts/alloy_r2scan/finalize_when_ready.sh`) waits for all four composition
+summaries and then writes `production_64/results/fit_dV_4points.json` with the
+four-point quadratic fit and residuals. The initial x=0 host output confirms 24 symmetry
 operations, 4 irreducible k points, and active two-GPU acceleration.
 Production extraction uses far-field radii 3.5/4.0/4.5/5.0 Angstrom and
 reports the radius spread; the fit will use the four x points with raw
