@@ -3,11 +3,13 @@
 
 Inputs are QE SCF/relax output directories (containing tmp/<prefix>.save/
 data-file-schema.xml) and Gaussian cube files produced by:
-  pp.x with inputpp plot_num=11 and plot iflag=3, output_format=6.
+  pp.x with inputpp plot_num=1 and plot iflag=3, output_format=6.
 
 The script reports raw and potential-aligned Gamma-point (and global) VBM
-shifts.  XML eigenvalues are converted from Hartree to eV; the cube local
-potential is converted from Ry to eV (QE pp.x plot_num=11 raw vltot).
+shifts.  XML eigenvalues are converted from Hartree to eV; the cube total
+Kohn-Sham potential V_bare + V_H + V_xc is converted from Ry to eV.  Use
+plot_num=1 (not plot_num=11, which omits V_xc) for the far-field potential
+alignment of the valence-band eigenvalue shift.
 """
 import argparse
 import array

@@ -40,30 +40,31 @@ run_cell() {
     fi
     log "DONE SCF $comp/$cell $(grep -E 'Sym\. Ops|number of k points|highest occupied|convergence has been achieved|PWSCF' pw.out | tail -5 | tr '\n' ' ')"
   fi
-  if [ -s "$D/pp.out" ] && grep -q 'JOB DONE' "$D/pp.out" && [ -f "$D/vloc.cube" ]; then
+  if [ -s "$D/pp.out" ] && grep -q 'JOB DONE' "$D/pp.out" && \
+     grep -q 'plot_num=1,' "$D/pp.in" && [ -f "$D/vtot.cube" ]; then
     log "PP already complete: $comp/$cell"
   else
     cat > "$D/pp.in" <<EOF
 &INPUTPP
   prefix='$pref',
   outdir='./tmp',
-  plot_num=11,
-  filplot='vloc.dat'
+  plot_num=1,
+  filplot='vtot.dat'
 /
 &PLOT
   iflag=3,
   output_format=6,
-  fileout='vloc.cube'
+  fileout='vtot.cube'
 /
 EOF
-    log "START PP $comp/$cell"
+    log "START PP $comp/$cell (plot_num=1 total KS potential)"
     (cd "$D" && export OMP_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=0 && \
       mpirun --oversubscribe -np 1 --bind-to none /home/wug/QE-dm/bin/pp.x -in pp.in > pp.out 2> pp.err)
-    if ! grep -q 'JOB DONE' "$D/pp.out" || [ ! -f "$D/vloc.cube" ]; then
+    if ! grep -q 'JOB DONE' "$D/pp.out" || [ ! -f "$D/vtot.cube" ]; then
       log "FAILED PP $comp/$cell"
       exit 1
     fi
-    rm -f "$D/vloc.dat"
+    rm -f "$D/vtot.dat"
     log "DONE PP $comp/$cell"
   fi
 }
@@ -78,7 +79,7 @@ extract_one() {
   (cd "$REPO" && python3 scripts/alloy_r2scan/extract_dv.py \
     --host-dir "$H" --host-prefix "$pref" \
     --defect-dir "$D" --defect-prefix "$dpref" \
-    --host-cube "$H/vloc.cube" --defect-cube "$D/vloc.cube" \
+    --host-cube "$H/vtot.cube" --defect-cube "$D/vtot.cube" \
     --natoms 64 --radii-angstrom 3.5,4.0,4.5,5.0 \
     --out "$PROD/results/${comp}_${label}.json" > /dev/null)
 }
@@ -110,8 +111,8 @@ out = {
 json.dump(out, open(os.path.join(prod, "results", comp + "_summary.json"), "w"), indent=2)
 print("SUMMARY", comp, "dV_Ge", out["dV_Ge_eV"], "dV_Si", out["dV_Si_eV"], "dV", out["dV_eV"])
 PY
-  # Compress the potential cubes after extraction to keep /home small.
-  for f in "$PROD/$comp"/*/vloc.cube; do
+  # Compress the total-potential cubes after extraction to keep /home small.
+  for f in "$PROD/$comp"/*/vtot.cube; do
     [ -f "$f" ] && gzip -f "$f"
   done
   log "DONE extraction $comp"

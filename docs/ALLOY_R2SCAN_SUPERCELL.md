@@ -357,14 +357,13 @@ and Ge-defect cells ran with GPU acceleration active.
   line-search steps and did not converge the force threshold; the lowest
   energy geometry reached in the completed trials was `x000_ge_b2` (nearest
   Si neighbor displaced by about 3.3e-4 in supercell crystal coordinates,
-  total force about 8e-3 Ry/bohr). Its Gamma SCF gives HOMO/LUMO
-  6.3488/7.0624 eV, raw VBM shift +28.90 meV, far-field shift -13.58 meV at
+  total force about 8e-3 Ry/bohr). Its Gamma SCF gives   HOMO/LUMO 6.3488/7.0624 eV, raw VBM shift +28.90 meV, far-field shift -13.58 meV at
   2.5 Angstrom (1.5-3.0 Angstrom range -2.7 to -13.6 meV), aligned
   `dE=42.48 meV`, and preliminary `dV=16*dE=0.680 eV`
-  (`extract_gamma_b2.json`). This is close to the published no-SOC value
-  0.6992 eV, but it is **preliminary**: the force threshold, k-point
-  convergence (Gamma-only pilot), potential-alignment radius dependence, and
-  analytic/pseudopotential differences are not yet converged.
+  (`extract_gamma_b2.json`). This originally appeared close to the
+  published no-SOC value 0.6992 eV, but it is **not a converged benchmark**
+  (see section 6.5): the 16-atom far-field correction is non-plateau and
+  the intermediate `pp.x` cube used `plot_num=11` without `V_xc`.
 - The BFGS line-search difficulty and the large change between unrelaxed and
   partially relaxed `dV` show that relaxation and potential alignment must be
   converged before these numbers are used to replace any published
@@ -373,6 +372,17 @@ and Ge-defect cells ran with GPU acceleration active.
   threshold) or confirm the force residual is irrelevant to `dV`.
 
 ### 6.3 16-atom parameter validation (2026-12-21)
+
+> **Correction (see section 6.5).** The 16-atom `dV` values in this
+> subsection (and the b2/u=1.488 values in section 6.2) used
+> `pp.x plot_num=11` (`V_bare + V_H`, without `V_xc`) and selected the
+> middle far-field radius r=2.5 Angstrom. Those 16-atom values, including
+> the apparent agreement `0.697-0.699 eV` with the published 0.6992 eV
+> no-SOC value, are **not a converged benchmark**: the 16-atom
+> far-field average does not form a plateau at r=2.5 Angstrom and changes
+> strongly with small geometry changes. The values are retained below as
+> history, but production and interpretation use the corrected analysis in
+> section 6.5.
 
 The following checks were performed after the initial pilot. All specified
 supercell runs used QE's CUDA/OpenACC `pw.x`, automatic symmetry operations
@@ -466,7 +476,7 @@ were generated in `production_64/` with the Td three-shell displacement
 template, 64 atoms, 256 electrons, `nbnd=140`, `k=2x2x2`, `ecutwfc=80 Ry`,
 `ecutrho=320 Ry`, explicit symmetry flags, and the VCA/pure pseudopotential
 assignments above. The production runner is launched as a supervised service
-and performs SCF + `pp.x` local-potential cubes + dV extraction in composition
+and performs SCF + `pp.x` total-potential (`plot_num=1`) cubes + dV extraction in composition
 order, writing `production_64/results/xNNN_summary.json` and gzip-compressing
 cubes after extraction. A second supervised watcher
 (`production_64/finalize_when_ready.sh`, copied to
@@ -481,6 +491,69 @@ uncertainties. A 128-atom spot check and a same-geometry reference-functional
 (PBE/LDA) calculation remain recommended before labeling the fit as
 publication-grade. The runner/helper script is copied to
 `scripts/alloy_r2scan/run_production_64.sh` for reproducibility.
+
+### 6.5 Potential-alignment correction and 16-atom versus 64-atom dV (2026-12-21)
+
+The first 64-atom production extraction used `pp.x plot_num=11`
+(`V_bare + V_H`) and gave `dV=0.3466 eV` at x=0.0, much smaller than the
+earlier 16-atom values (about 0.64-0.72 eV). Decomposing the result showed
+that the factor-two difference is **not** in the raw valence-band shift:
+
+| cell / geometry | raw Gamma VBM shift (meV) | `N * raw shift` (eV) |
+|---|---:|---:|
+| 16 atoms, unrelaxed, plot_num=1 | 29.459 | 0.471 |
+| 16 atoms, partial BFGS step, plot_num=1 | 28.878 | 0.462 |
+| 64 atoms, three-shell template, plot_num=1 | 6.884 | 0.441 |
+
+The 16-atom raw shift scales approximately as `1/N` and agrees with the
+64-atom raw shift to about 5-7%. Almost all of the factor-two discrepancy
+comes from the far-field potential-alignment term:
+
+- 16-atom unrelaxed, `plot_num=1`, r=2.5 Angstrom: `delta_V_far=+1.04 meV`,
+  `dV=0.455 eV`;
+- 16-atom partial relaxation, `plot_num=1`, r=2.5 Angstrom:
+  `delta_V_far=-16.35 meV`, `dV=0.724 eV`; the values at
+  r=1.5/2.0/2.5/2.85 Angstrom are `+3.82/-9.07/-16.35/-14.96 meV`,
+  i.e. no far-field plateau;
+- 64-atom template, `plot_num=1`, r=3.5/4.0/4.5/5.0 Angstrom:
+  `delta_V_far=-0.43/+0.66/+1.20/+1.44 meV`, giving `dV=0.364 eV`
+  at the middle radius (0.347 eV with `plot_num=11`).
+
+The 16-atom cell is a small non-orthogonal 2x2x2 primitive supercell with
+periodic defect images near 7.7 Angstrom; its `r=2.5 Å` region is not an
+asymptotic far field, and a tiny atomic displacement changes the averaged
+local potential by about 17 meV while the full-cell average changes by
+only `1e-4 meV`. Thus the earlier `0.697-0.699 eV` 16-atom value was a
+coincidental match to the published 0.6992 eV, not a validation of the
+64-atom result. The unrelaxed 16-atom value (`0.455 eV`) is consistent with
+the 64-atom raw shift scale.
+
+Corrections applied to the workflow:
+
+- All potential cubes used for `dV` are now `pp.x plot_num=1`, the total
+  self-consistent Kohn-Sham local potential `V_bare + V_H + V_xc`; use of
+  `plot_num=11` (which omits `V_xc`) is retained only in historical pilot
+  files and is not used for new production extraction.
+- The 64-atom production runner was updated to write `vtot.cube` and
+  rerun `pp.x` for any cell whose existing cube came from `plot_num=11`.
+- The 64-atom values (`0.364 eV` at x=0.0 with `plot_num=1`) remain
+  conditional: the 64-atom cells use the three-shell Td template from
+  the 16-atom partial relaxation, BFGS/FIRE did not reach the force
+  threshold, and a full 64-atom relaxation, 128-atom spot check, and a
+  same-geometry LDA/PBE reference remain needed before treating the r2SCAN
+  fit as publication-grade. In particular, full relaxation of the small
+  16-atom cell is dominated by its periodic-image strain and must not be
+  used to calibrate the 64-atom far-field alignment.
+- A separate 2-atom finite-difference check found that QE symmetry
+  operations with fractional translations can change the r2SCAN total
+  energy relative to `nosym` (the equilibrium Si cell with 48 operations
+  gave -15.74118963 Ry versus -15.74190179 Ry with `nosym`; displaced
+  structures with the same k=4 grid agreed). QE explicitly disables
+  fractional translations for the 16/64-atom supercells (`This is a
+  supercell, fractional translations are disabled`), so the production
+  supercell energy/force setup is not affected, but 2-atom symmetric
+  r2SCAN checks should be repeated with `nosym` before using them as
+  quantitative references.
 
 ## 7. References
 
