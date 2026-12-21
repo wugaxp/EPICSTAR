@@ -555,6 +555,64 @@ Corrections applied to the workflow:
   r2SCAN checks should be repeated with `nosym` before using them as
   quantitative references.
 
+### 6.6 Completed four-point 64-atom production fit (2026-12-21)
+
+The corrected `plot_num=1` production finished all 11 cells:
+`x000` host/Ge, and `x010`, `x020`, `x030` host/Ge/Si.  Every cell
+converged in 12-19 SCF iterations, used 24 symmetry operations and four
+irreducible k points on the 2x2x2 automatic mesh, and ran with two-GPU
+acceleration.  The final four-point results are:
+
+| x_Ge | dV^Ge (eV) | dV^Si (eV) | dV = dV^Ge - dV^Si (eV) |
+|---:|---:|---:|---:|
+| 0.00 | 0.363749 | -- | 0.363749 |
+| 0.10 | 0.296778 | -0.092308 | 0.389086 |
+| 0.20 | 0.278348 | -0.122205 | 0.400553 |
+| 0.30 | 0.260597 | -0.121041 | 0.381638 |
+
+The quadratic fit to `dV = dV^Ge - dV^Si` is
+
+\[
+dV(x) = -1.106306\,x^2 + 0.397026\,x + 0.362923\ \text{eV},
+\]
+
+with residuals `+0.000826, -0.002477, +0.002477, -0.000826 eV` and
+RMS residual `0.001846 eV`.  The output files are
+`production_64/results/fit_dV_4points.json` and
+`production_64/results/fit_dV_4points.log`.
+
+Far-field checks for the selected middle radius r=4.5 Angstrom:
+
+- Ge-defect `delta_V_far` at r=3.5/4.0/4.5/5.0 Angstrom is
+  `-0.43/+0.66/+1.20/+1.44` meV (x=0),
+  `-0.52/+0.51/+0.95/+1.25` meV (x=0.1),
+  `-0.38/+0.57/+0.89/+1.22` meV (x=0.2), and
+  `-0.36/+0.51/+0.74/+1.05` meV (x=0.3);
+- Si-defect `delta_V_far` is within `0.1-0.4 meV` for x=0.1-0.3,
+  except the x=0.3 range which is `-0.01/-0.22/-0.44/-0.42 meV`;
+- the 4.5-to-5.0 Angstrom change in a single Ge-defect `dV` is
+  about `0.015-0.021 eV`; the full 3.5-to-5.0 Angstrom radius spread is
+  about `0.09-0.12 eV`.  The selected-radius change is comparable to the
+  fit residual, while the full radius spread is much larger and remains a
+  systematic uncertainty of the far-field alignment.
+
+This fit is **provisional** and is not installed as the default
+`tau.epic.x` hole-scattering parameter.  The published M-A/F
+`dV_h(x)=0.1250x^2-0.0787x+0.6992 eV` remains the default in
+`tau.epic.x`; the r2SCAN value is about 0.36-0.40 eV over this composition
+range (roughly half the published no-SOC value), while the raw eigenvalue
+scaling agrees with the earlier 16-atom raw values.  The remaining
+difference is tied to the documented limitations: the 64-atom production
+uses the 16-atom-derived three-shell Td displacement template rather than
+a fully relaxed 64-atom geometry, the TPSS z=4 parent pseudopotential
+excludes Ge 3d semicore states, and the far-field alignment is sensitive
+to the relaxation/size protocol.  A full 64-atom relaxation, 128-atom
+spot check, and a same-geometry LDA/PBE reference remain required before
+promoting these coefficients to a production r2SCAN parameter set.  In
+addition, this supercell extraction addresses only the p-type hole
+`deltaV`; the n-type electron `V_Delta`, `V_Delta_g`, and `V_Delta_f`
+parameters are not re-extracted here.
+
 ## 7. References
 
 - S. Joyce, F. Murphy-Armando, and S. Fahy, "First-principles calculation of
