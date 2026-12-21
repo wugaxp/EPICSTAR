@@ -1,0 +1,51 @@
+{
+  "description": "HGH r2SCAN x=0 16-atom relaxation; Td orbits of Cartesian r_rep/u_rep.",
+  "a0_angstrom": 5.3738061002,
+  "shells": {
+    "shell1": {
+      "representative_atom_index_0based": 3,
+      "representative_atom_1based": 4,
+      "distance_angstrom": 2.3269262988924915,
+      "r_rep_cart_angstrom": [
+        -1.3434515250499994,
+        -1.3434515250499994,
+        1.34345152505
+      ],
+      "u_rep_cart_angstrom": [
+        -0.011748219732683276,
+        -0.011748219732683276,
+        0.011748220270063335
+      ]
+    },
+    "shell2": {
+      "representative_atom_index_0based": 2,
+      "representative_atom_1based": 3,
+      "distance_angstrom": 3.799854734233056,
+      "r_rep_cart_angstrom": [
+        -2.6869030501,
+        -2.6869030501,
+        0.0
+      ],
+      "u_rep_cart_angstrom": [
+        1.1254018550399536e-16,
+        1.1254018550399536e-16,
+        0.0007473889524158161
+      ]
+    },
+    "shell3": {
+      "representative_atom_index_0based": 7,
+      "representative_atom_1based": 8,
+      "distance_angstrom": 4.455724632621599,
+      "r_rep_cart_angstrom": [
+        -4.0303545751500005,
+        -1.3434515250499997,
+        -1.3434515250499997
+      ],
+      "u_rep_cart_angstrom": [
+        -0.0003059350803293804,
+        0.0003059350803286347,
+        0.0003059350803286347
+      ]
+    }
+  }
+}

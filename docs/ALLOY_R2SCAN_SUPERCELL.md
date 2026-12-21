@@ -1,12 +1,12 @@
 # r2SCAN Supercell Re-Extraction of M-A/F Alloy Parameters
 
-**Status (2026-12-21): 16-atom parameter validation completed; 64-atom
-production inputs generated and production run launched.** The alloy rates currently
-implemented in `tau.epic.x` still use the published Murphy-Armando/Fahy
-parameterizations. Any r2SCAN-derived coefficient must be added as a
-separately labelled parameter set after the checks below, without silently
-replacing the published default. Preliminary pilot numbers are recorded in
-section 6; they are not production parameters.
+**Status (2026-12-21): HGH r2SCAN 16/64-atom extraction completed.** The
+earlier TPSS-parent 64-atom numbers in sections 6.5-6.6 are superseded by
+the force-consistent HGH-parent results in section 6.7. The alloy rates
+currently implemented in `tau.epic.x` still use the published
+Murphy-Armando/Fahy parameterizations. Any r2SCAN-derived coefficient must be
+added as a separately labelled parameter set after the remaining
+relaxation/size checks below, without silently replacing the published default.
 
 ## 1. Goal and scope
 
@@ -106,17 +106,22 @@ Two candidate parent-pseudopotential sets were examined locally:
   electrons), so it is not suitable for fixed-occupation defect extraction
   with `virtual_v2.x`; keep it only as a homogeneous-VCA reference.
 - The QE meta-GGA TPSS norm-conserving pair `Si.tpss-mt.UPF` and
-  `Ge.tpss-n-mt.UPF` has `z_valence=4` for both elements, spin/SOC-off
-  headers (`relativistic="no"` for Si and `relativistic="scalar"` for Ge
-  in the UPF headers), and an l=2 (d) channel for Ge. Both are isovalent with
-  pure Si and Ge, so VCA host and substitutional defect cells have the same
-  integer electron count `4N` for all composition points. This is the selected
-  parent pair for the r2SCAN extraction. The pseudopotential generation
-  functional is TPSS; the production `pw.x` inputs explicitly set
-  `input_dft='r2scan'` with Libxc, and this provenance must be reported. If a
-  matched r2SCAN pseudopotential library becomes available, repeat a
-  2-atom/small-supercell comparison rather than mixing it silently with these
-  numbers.
+  `Ge.tpss-n-mt.UPF` has `z_valence=4` for both elements, but it was found
+  to violate the r2SCAN force-energy consistency check (a 0.005 A atomic
+  displacement changed the energy in the wrong direction). It was replaced
+  for production. The same failure was reproduced for ONCV PBE/Ge-low
+  pseudopotentials with `core_correction="T"` (NLCC) but no
+  `with_metagga_info`/`PP_TAUMOD` data; QE's meta-GGA force path is not
+  consistent for those parent pseudopotentials.
+- The production parents are the norm-conserving scalar-relativistic
+  Hartwigsen-Goedecker-Hutter (HGH) LDA pair `Si.pz-hgh.UPF` and
+  `Ge.pz-hgh.UPF` (`z_valence=4`, no NLCC, l_max=2, 3/6 projectors). This is
+  the same pseudopotential family used in PRB 75 (ABINIT+LDA, SOC on/off);
+  force-energy consistency at 80/320 Ry is verified by a 0.005 A displacement
+  test. VCA UPFs `VCA_x01/x02/x03.UPF` were generated with `virtual_v2.x`
+  (9 projectors, `z_valence=4`). The production inputs still set
+  `input_dft='r2scan'`; the LDA parent provenance is the same as in the
+  published HGH benchmark and the HGH-LDA reference calculation in 6.7.
 
 For the production r2SCAN extraction:
 
@@ -557,6 +562,11 @@ Corrections applied to the workflow:
 
 ### 6.6 Completed four-point 64-atom production fit (2026-12-21)
 
+> **Superseded (see 6.7).** The values below use the force-inconsistent TPSS
+> parent pseudopotentials and the under-relaxed TPSS 16-atom template
+> (`u_shell1=0.0069 A`). They are retained as provenance for the historical
+> 0.36-0.40 eV result, not as the current r2SCAN extraction.
+
 The corrected `plot_num=1` production finished all 11 cells:
 `x000` host/Ge, and `x010`, `x020`, `x030` host/Ge/Si.  Every cell
 converged in 12-19 SCF iterations, used 24 symmetry operations and four
@@ -608,10 +618,84 @@ a fully relaxed 64-atom geometry, the TPSS z=4 parent pseudopotential
 excludes Ge 3d semicore states, and the far-field alignment is sensitive
 to the relaxation/size protocol.  A full 64-atom relaxation, 128-atom
 spot check, and a same-geometry LDA/PBE reference remain required before
-promoting these coefficients to a production r2SCAN parameter set.  In
-addition, this supercell extraction addresses only the p-type hole
+promoting these coefficients to a production r2SCAN parameter set.  In addition, this supercell extraction addresses only the p-type hole
 `deltaV`; the n-type electron `V_Delta`, `V_Delta_g`, and `V_Delta_f`
 parameters are not re-extracted here.
+
+### 6.7 HGH-parent r2SCAN extraction (current, supersedes 6.5-6.6)
+
+**Pseudopotential and relaxation correction.** The factor-two discrepancy in
+6.5-6.6 came from the parent pseudopotential and local geometry, not from a
+r2SCAN-vs-LDA effect:
+
+- The TPSS and ONCV-parent NLCC pseudopotentials without `with_metagga_info`
+  are not force-energy consistent with QE's meta-GGA path. Replacing them by
+  the HGH LDA no-NLCC pair (the PRB 75 family) restores force consistency and
+  raises the x=0 raw VBM scaling `N*dE` from 0.441 eV to 0.720 eV.
+- A stopped-but-nearly-converged 16-atom HGH r2SCAN BFGS relaxation
+  (`Total force = 0.000728 Ry/bohr`) gives shell-1 Ge-Si displacement
+  `u = 0.02035 A` (shell-2 0.00075 A, shell-3 0.00053 A), three times the
+  under-relaxed TPSS template (`0.0069 A`). The three Td shells were mapped to
+  the 64-atom cell with factors `(1-x)` for Ge and `-x` for Si defects.
+- The HGH LDA x=0 reference gives raw `N*dE = 0.7170 eV` and far-aligned
+  `dV=0.6367 eV` (r>8.25 A), essentially identical to HGH r2SCAN
+  (`0.7196`/`0.6676 eV`). The 16-atom HGH r2SCAN raw value is `0.7311 eV`,
+  within 1.6% of the 64-atom raw value; its far-field average is
+  non-plateau as expected for the small cell.
+
+**64-atom HGH r2SCAN production.** Eleven cells (`x=0` host/Ge; `x=0.1,0.2,0.3`
+host/Ge/Si) were run with `ecutwfc/ecutrho=80/320 Ry`, k=2x2x2 reduced to
+four irreducible k points by 24 symmetry operations, 140 bands, and
+`input_dft='r2scan'`. Defect cells started from the converged host charge
+density/wavefunctions. All converged in 9-13 SCF iterations. Total residual
+forces at the templated 64-atom geometries are 0.0055-0.0076 Ry/bohr for Ge
+defects and 0.0020-0.0052 Ry/bohr for Si defects (the first-shell Ge force
+projects outward by about 0.0016 Ry/bohr); this corresponds to an estimated
+`dV` effect of order 0.01-0.02 eV.
+
+Far-field potential differences were evaluated with `pp.x plot_num=1` (total
+KS local potential) and averaged outside a sphere of radius 8.25 A around the
+defect and all periodic images; radii 8.0-8.75 A vary by 0.02-0.04 eV. The
+raw and aligned values (`dV=dV_Ge-dV_Si`) are:
+
+| x_Ge | raw N*dE_Ge (eV) | raw N*dE_Si (eV) | raw dV (eV) | aligned dV_Ge (eV) | aligned dV_Si (eV) | aligned dV (eV) | PRB 75 no-SOC dV (eV) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.00 | 0.7196 | 0 | 0.7196 | 0.6676 | 0 | 0.6676 | 0.6992 |
+| 0.10 | 0.6147 | -0.1078 | 0.7225 | 0.6147 | -0.0457 | 0.6605 | 0.6926 |
+| 0.20 | 0.5184 | -0.2063 | 0.7247 | 0.5404 | -0.0894 | 0.6298 | 0.6885 |
+| 0.30 | 0.4352 | -0.2917 | 0.7269 | 0.4509 | -0.2375 | 0.6884 | 0.6868 |
+
+The raw values fit `dV_raw(x) = -0.01658 x^2 + 0.02921 x + 0.71963 eV`
+(maximum residual 0.00012 eV). The aligned four-point quadratic is
+`1.645 x^2 - 0.462 x + 0.6733 eV`, but the aligned values scatter by about
+`+/-0.03 eV` (x=0.2 is 0.03 eV below the other composition points) because of
+the finite 64-atom far-field region, so the aligned result is best quoted as
+`dV = 0.66 +/- 0.05 eV` over `0 <= x <= 0.3`. Both the raw and aligned
+r2SCAN results agree with the PRB 75 no-SOC HGH benchmark (0.699-0.687 eV)
+to within 0.04-0.06 eV; the r2SCAN-vs-LDA difference at x=0 is only
+0.003 eV raw / 0.031 eV aligned. This resolves the earlier factor-two
+mismatch.
+
+**Remaining caveats.** The 64-atom geometry is a symmetry-constrained
+16-atom-relaxed three-shell template, not a fully BFGS-relaxed 64-atom cell;
+the 128-atom spot check was not run; SOC is off; and the far-field potential
+plateau in a 64-atom cell carries a ~0.03-0.05 eV systematic uncertainty.
+The published `dV_h(x)=0.1250x^2-0.0787x+0.6992 eV` therefore remains the
+default in `tau.epic.x`; the HGH r2SCAN extraction should be installed as a
+separately labelled parameter set only after a full 64-atom relaxation and
+128-atom check.
+
+Data and scripts (under `/home/wug/SiGe_mobility/alloy_r2scan/`; scripts
+copied to `scripts/alloy_r2scan/`):
+
+- `hgh_production_64/`: 11 HGH r2SCAN cells, cubes, and `hgh_dv_summary.json`;
+- `scripts/alloy_r2scan/analyze_hgh_dv.py`: extraction and fit;
+- `scripts/alloy_r2scan/make_hgh_production_cells.py`: 64-atom input generator;
+- `scripts/alloy_r2scan/extract_shell_template.py`: 16-to-64 Td shell extractor;
+- `hgh_lda_x000/`: same-geometry HGH LDA reference;
+- `hgh_pilot16/x000/defect_final/`: 16-atom HGH final-geometry SCF and cube;
+- `scripts/alloy_r2scan/shell_template_hgh_x0.json`: 16-atom Td shell template;
+- `pseudos/hgh/`: HGH parents and VCA UPFs.
 
 ## 7. References
 
@@ -624,3 +708,10 @@ parameters are not re-extracted here.
 - F. Murphy-Armando and S. Fahy, "First-principles calculation of
   carrier-phonon scattering in n-type Si1-xGex alloys," *Phys. Rev. B*
   **78**, 035202 (2008), <https://doi.org/10.1103/PhysRevB.78.035202>.
+- C. Hartwigsen, S. Goedecker, and J. Hutter, "Relativistic separable
+  dual-space Gaussian pseudopotentials from H to Rn," *Phys. Rev. B*
+  **58**, 3641 (1998), <https://doi.org/10.1103/PhysRevB.58.3641>.
+- J. W. Furness, A. D. Kaplan, J. Ning, J. P. Perdew, and J. Sun,
+  "Accurate and numerically efficient r2SCAN meta-generalized gradient
+  approximation," *J. Phys. Chem. Lett.* **11**, 8208 (2020),
+  <https://doi.org/10.1021/acs.jpclett.0c02405>.
