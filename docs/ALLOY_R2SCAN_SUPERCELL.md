@@ -642,6 +642,23 @@ r2SCAN-vs-LDA effect:
   (`0.7196`/`0.6676 eV`). The 16-atom HGH r2SCAN raw value is `0.7311 eV`,
   within 1.6% of the 64-atom raw value; its far-field average is
   non-plateau as expected for the small cell.
+- **128-atom spot check (HGH LDA, Gamma):** a 128-atom equivalent 4x4x4
+  primitive supercell was run with HGH-LDA at Gamma (k=1x1x1) to keep the
+  spot-check cost bounded; a 128-atom r2SCAN k=2x2x2 host attempt required
+  >7 min for its first SCF iteration and was stopped. The 64-atom
+  LDA-Gamma raw value (`0.7132 eV`) agrees with the 64-atom LDA k=2x2x2 raw
+  value (`0.7170 eV`) to 0.5%, validating the Gamma comparison. The
+  128-atom LDA-Gamma raw value is `N*dE = 0.7231 eV`, i.e. +1.4% versus
+  64-atom Gamma and +0.9% versus 64-atom k=2, confirming raw-shift size
+  convergence to `0.72 +/- 0.01 eV` from N=16 to N=128. The 128-atom
+  far-field potential difference at r>9.5 A is still about 1.8 meV
+  (128*1.8 meV = 0.23 eV when subtracted), giving aligned dV~0.49 eV; the
+  far-field average therefore remains dominated by the unrelaxed
+  long-range displacement/potential tail rather than by a converged
+  local-potential plateau. This reinforces that the raw N*dE scaling is
+  the robust size-converged observable here and that a full 64/128-atom
+  relaxation is needed before using the aligned dV as a precision
+  parameter.
 
 **64-atom HGH r2SCAN production.** Eleven cells (`x=0` host/Ge; `x=0.1,0.2,0.3`
 host/Ge/Si) were run with `ecutwfc/ecutrho=80/320 Ry`, k=2x2x2 reduced to
@@ -678,8 +695,11 @@ mismatch.
 
 **Remaining caveats.** The 64-atom geometry is a symmetry-constrained
 16-atom-relaxed three-shell template, not a fully BFGS-relaxed 64-atom cell;
-the 128-atom spot check was not run; SOC is off; and the far-field potential
-plateau in a 64-atom cell carries a ~0.03-0.05 eV systematic uncertainty.
+the 128-atom check used HGH-LDA at Gamma for cost reasons (raw-size
+convergence confirmed, full 128-atom r2SCAN k=2 relaxation not run); SOC is
+off; and the far-field potential plateau carries a ~0.03-0.05 eV systematic
+uncertainty (larger if the unrelaxed long-range potential tail is subtracted
+at r>9.5 A in the 128-atom cell).
 The published `dV_h(x)=0.1250x^2-0.0787x+0.6992 eV` therefore remains the
 default in `tau.epic.x`; the HGH r2SCAN extraction should be installed as a
 separately labelled parameter set only after a full 64-atom relaxation and
@@ -693,6 +713,8 @@ copied to `scripts/alloy_r2scan/`):
 - `scripts/alloy_r2scan/make_hgh_production_cells.py`: 64-atom input generator;
 - `scripts/alloy_r2scan/extract_shell_template.py`: 16-to-64 Td shell extractor;
 - `hgh_lda_x000/`: same-geometry HGH LDA reference;
+- `hgh_lda_x000_gamma/`: 64-atom LDA Gamma reference;
+- `hgh_lda_128_x000/`: 128-atom HGH-LDA Gamma spot check;
 - `hgh_pilot16/x000/defect_final/`: 16-atom HGH final-geometry SCF and cube;
 - `scripts/alloy_r2scan/shell_template_hgh_x0.json`: 16-atom Td shell template;
 - `pseudos/hgh/`: HGH parents and VCA UPFs.
