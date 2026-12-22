@@ -1026,6 +1026,42 @@ projector, Si does not); q=4^3 is the minimum requested mesh, not the
 preferred 11^3; finite-temperature SMRTA and no SOC in production tables
 remain systematic uncertainties.
 
+### 6.13 q-grid and DFPT k-grid convergence tests (2026-12-22)
+
+Tests reuse the production r2SCAN 24^3 NSCF eigenvalues, LDA DFPT/EPA
+phonons, BoltzTraP lpfac=5 transport files and `tau.epic.x` SMRTA setup;
+only `nq` or `nk` in ph.x changes. Values are cm2/Vs at 300 K; e-alloy
+uses the aligned label (identical to raw for electrons), hole columns are
+e-ph+alloy total aligned/raw.
+
+| x_Ge | nq | nk | e e-ph | h e-ph | e alloy-aligned | h aligned | h raw |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.00 | 4 | 4 | 1720 | 1314 | 1720 | 1314 | 1314 |
+| 0.00 | 6 | 4 | 1659 | 1077 | 1659 | 1077 | 1077 |
+| 0.00 | 8 | 4 | 1803 | 1062 | 1803 | 1062 | 1062 |
+| 0.00 | 4 | 8 | 3441 | 1667 | 3441 | 1667 | 1667 |
+| 0.00 | 6 | 6 | 1690 | 979 | 1690 | 979 | 979 |
+| 0.30 | 4 | 4 | 1204 | 1025 | 528.2 | 168.1 | 130.8 |
+| 0.30 | 6 | 4 | 1305 | 991.6 | 547.9 | 167.8 | 130.7 |
+| 0.30 | 8 | 4 | 1441 | 1048 | 570.4 | 170.0 | 132.0 |
+| 0.30 | 4 | 8 | 2192 | 1203 | 656.4 | 172.3 | 133.4 |
+| 0.30 | 6 | 6 | 1325 | 860.7 | 550.3 | 163.4 | 128.0 |
+
+At x=0 an LDA-embedded-eigenvalue series (same epa.k windows, production
+transport functions) at nq=4,6,8,11 gives e-ph electron 1694/2050/1883/1877
+and hole 1300/1125/1088/1056: e converges q8->q11 (0.3%) but hole still
+changes -2.9%. q=11 at x=0.30 was not completed because k+q points are
+non-commensurate with the 24^3 external-eigenvalue grid; the nk=8 tests
+used a matching 8^3 shifted r2SCAN NSCF validated against the nk=4 result.
+
+**Conclusion:** production q=4/nk=4 is **not converged**. q=4->8 changes
+x=0 hole e-ph by -19% and x=0.30 electron e-ph by +20%; nk=4->8 changes
+x=0 electron e-ph by +100%, x=0.30 electron e-ph by +82% and total
+electron mobility by +24%, while alloy-dominated hole total changes by
+only ~1-2.5%. Both q and k must be converged together (target q>=8, nk>=8
+or q=11,nk>=11 with matched external eigenvalues/Wannier interpolation)
+before treating the production mobility table as quantitative.
+
 ## 7. References
 
 - S. Joyce, F. Murphy-Armando, and S. Fahy, "First-principles calculation of
