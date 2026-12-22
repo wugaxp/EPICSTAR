@@ -8,9 +8,10 @@ it to QE 8. For the complete step-by-step workflow see
 validation evidence, and remaining performance bottlenecks see
 [`docs/AUDIT.md`](docs/AUDIT.md). The completed r2SCAN supercell
 re-extraction of the p-type M-A/F `dV` parameter, its integration into
-`tau.epic.x` (`r2scan-raw`/`r2scan-aligned` labels), and benchmark mobility
-recalculation are documented in
-[`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md).
+`tau.epic.x` (`r2scan-raw`/`r2scan-aligned` labels), benchmark mobility
+recalculation, and the fixed-benchmark electron `eph`/`eph-alloy` decomposition
+are documented in
+[`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md) section 6.10.
 
 ## Files added by the port
 

@@ -8,7 +8,9 @@ the constrained-template geometries of 6.7 with full symmetry-preserving
 64-atom BFGS relaxations. Section 6.9 records the integration into
 `tau.epic.x` as optional `r2scan-raw` and `r2scan-aligned` labels. The
 `published` label remains the default when no label is supplied; n-type
-alloy channels remain the published PRL 97 values.
+alloy channels remain the published PRL 97 values. Section 6.10 quantifies
+the electron alloy-scattering effect and audits the n-type supercell
+splittings against PRL 97.
 
 ## 1. Goal and scope
 
@@ -866,6 +868,62 @@ NSCF eigenvalues (or mixed PBE-DFPT/r2SCAN eigenvalues), corresponding
 - `mobility_summary.json` and `mobility_summary.csv`
 - `scripts/alloy_r2scan/recalc_epicstar_alloy_mobility.py`
 - `scripts/alloy_r2scan/r2scan_alloy_parameters.json`
+
+### 6.10 Electron alloy-scattering impact (2026-12-22)
+
+The n-type M-A/F model currently uses the published PRL 97 Table II
+coefficients: intravalley `V_Delta`, g-type `V_Delta_g`, and f-type
+`V_Delta_f`, with the conduction rate
+
+\[
+\Gamma_\Delta(E)=\frac{2\pi}{\hbar}x(1-x)\frac{a_0^3}{8}
+\left(|V_\Delta|^2+|V_{\Delta g}|^2+4|V_{\Delta f}|^2\right)
+\frac{\rho_\Delta(E)}{6}.
+\]
+
+All three channels are active for electron transport in `tau.epic.x`; the
+r2SCAN labels in 6.9 currently replace only the hole `dV_h(x)`. To isolate
+the electron alloy effect, the fixed Si benchmark was run with `eph` and with
+`eph-alloy` at the same volume and temperature (300 K, nondegenerate plateau
+at `mu=6.5 eV`):
+
+| x_Ge | electron e-ph only (cm²/Vs) | electron e-ph + alloy (cm²/Vs) | alloy-only estimate (cm²/Vs) | reduction | intra/g/f fraction |
+|---:|---:|---:|---:|---:|---:|
+| 0.00 | 1574.0 | 1574.0 | inf | 0.0% | 0/0/0 |
+| 0.05 | 1574.0 | 1143.0 | 4174.2 | 27.4% | 20.2/19.2/60.6% |
+| 0.10 | 1574.0 | 921.6 | 2223.5 | 41.4% | 20.1/19.0/61.0% |
+| 0.15 | 1574.0 | 787.7 | 1576.8 | 50.0% | 19.9/18.7/61.3% |
+| 0.20 | 1574.0 | 699.4 | 1258.7 | 55.6% | 19.8/18.5/61.7% |
+| 0.25 | 1574.0 | 638.3 | 1073.7 | 59.4% | 19.8/18.3/62.0% |
+| 0.30 | 1574.0 | 595.0 | 956.6 | 62.2% | 19.8/18.0/62.2% |
+
+The alloy-only estimate is `1/mu_alloy = 1/mu_total - 1/mu_eph`. The
+electron alloy rate is dominated by f-type intervalley scattering
+(~61-62%), with intravalley ~20% and g-type ~18-19%, which explains why the
+f-type matrix element controls most of the electron response. At x=0.05 Ge
+alloy scattering already reduces the benchmark electron mobility by 27%, and
+near x=0.15 Ge the alloy-limited and e-ph-limited rates become comparable.
+These numbers use fixed Si electronic/phonon data and are an **alloy-model
+sensitivity test**, not a composition-converged SiGe VCA mobility curve.
+
+A 64-atom HGH-parent r2SCAN relaxed-supercell audit of the folded
+conduction manifolds at `X` and `Delta(xi=1/2)` gives off-diagonal splitting
+amplitudes close to the PRL 97 curve: at x=0, the Td 1+2+3 defect splitting
+gives `V_Delta_g=-0.335 eV` and `V_Delta_f=-0.603 eV` at `X`, and
+`V_Delta_g=-0.643 eV`, `V_Delta_f=-0.186 eV` at `Delta(1/2)`. These are within
+about 0.03 eV of the PRL 97 LDA/ABINIT points (`~-0.35/-0.57 eV` at X and
+`~-0.65/-0.19 eV` at Delta(1/2)); the diagonal `V_Delta` has the same
+potential-alignment systematic seen in the p-type extraction (0.06-0.13 eV).
+The r2SCAN-vs-HGH-LDA differences at available xi points are small, so the
+published n-type coefficients remain a well-supported baseline; a production
+r2SCAN n-type fit would still require the 54-atom `xi=2/3,4/3` points and
+wavefunction-projected overlaps before changing the default. No unvalidated
+n-type r2SCAN label is installed.
+
+Reproduction data and script:
+
+- `/home/wug/SiGe_mobility/epicstar_r2scan_mobility/electron_effect/`
+- `scripts/alloy_r2scan/analyze_electron_alloy.py`
 
 ## 7. References
 

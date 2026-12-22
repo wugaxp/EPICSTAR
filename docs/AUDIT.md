@@ -307,11 +307,22 @@ Validation performed:
   | 0.30 | 595.0 | 450.1 | 423.4 | 491.5 |
 
   Electron mobility is identical across labels because `V_Delta`,
-  `V_Delta_g`, and `V_Delta_f` remain published. The full JSON/CSV output is
+  `V_Delta_g`, and `V_Delta_f` remain published. A 64-atom HGH r2SCAN
+  eigenvalue-splitting audit at xi=1/2 and X agrees with the PRL 97
+  off-diagonal g/f amplitudes within about 0.03 eV; the diagonal V_Delta
+  retains the far-field alignment systematic, so no unvalidated n-type r2SCAN
+  label is installed. The full JSON/CSV output is
   in `/home/wug/SiGe_mobility/epicstar_r2scan_mobility/`; reproduce with
   `scripts/alloy_r2scan/recalc_epicstar_alloy_mobility.py`. These values use
   the fixed Si benchmark DOS/`epic.g2` and are parameter-sensitivity checks,
-  not a production SiGe mobility curve.
+  not a production SiGe mobility curve. Running the same benchmark in `eph`
+  and `eph-alloy` isolates the electron alloy effect: at x_Ge=0.05/0.10/
+  0.15/0.20/0.25/0.30 the electron mobility drops by
+  27.4/41.4/50.0/55.6/59.4/62.2% from the 1574 cm²/Vs non-alloy value;
+  the conduction alloy rate is ~61-62% f-type intervalley, ~20%
+  intravalley, and ~18-19% g-type (`electron_effect/` and
+  `scripts/alloy_r2scan/analyze_electron_alloy.py`). This is an isolated
+  alloy-model sensitivity result, not a composition-converged VCA mobility.
 
 Known limitations of this alloy model:
 
