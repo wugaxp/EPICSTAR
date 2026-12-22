@@ -398,8 +398,9 @@ Several things in this input changed or are easy to overlook:
   0.05 r2scan-raw
   ```
 
-  Alloy modes require scalar spin degeneracy `gs=2` (SOC off). The model is
-  described below and writes `prefix.invtau_alloy.dat`.
+  Alloy modes accept `gs=1` (noncollinear/SOC spinor BoltzTraP DOS; divided by
+  two to obtain the PRB 75 per-spin convention) or `gs=2` (scalar). The model
+  is described below and writes `prefix.invtau_alloy.dat`.
 - In CRTA mode no scattering-rate arrays exist, so `tau.dat` and
   `invtau.dat` are not emitted. The `.epic.g2` header is still read for the
   VBM/CBM band edges.  CRTA sigma, mobility, PF and kappa_e are per unit
@@ -451,7 +452,7 @@ parameterizations of Murphy-Armando, Fahy, and co-workers for Si1-xGex:
   with a selectable `dV_h(x)` fit:
   - `published` (default): scalar-relativistic (SOC-off)
     `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV` (PRB 75);
-  - `published-soc`: PRB 75 SOC-on fit
+  - `published-soc`: PRB 75 SOC-on fit, intended for `gs=1` spinor DOS
     `dV = 0.1662*x^2 - 0.1061*x + 0.8049 eV` (sensitivity comparison);
   - `r2scan-raw`/`r2scan`/`r2scan-relaxed`:
     `dV = -0.01569828*x^2 + 0.04229629*x + 0.71739845 eV` (fully

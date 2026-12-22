@@ -39,8 +39,8 @@
   !                               Labels (case-insensitive):
   !                                 published       (default; PRB 75 no-SOC fit
   !                                                  + PRL 97 electron fit)
-  !                                 published-soc   (PRB 75 SOC-on hole fit, for
-  !                                                  the SOC sensitivity check)
+  !                                 published-soc   (PRB 75 SOC-on hole fit;
+  !                                                  use with gs=1 spinor data)
   !                                 r2scan-raw      (relaxed 64-atom HGH
   !                                                  r2SCAN raw N*dE fit;
   !                                                  aliases: r2scan, r2scan-relaxed)
@@ -52,8 +52,11 @@
   !                               PRL 97 Table II values because those channels
   !                               have not been re-extracted with r2SCAN.
   !                               Hole labels other than published-soc use
-  !                               scalar-relativistic (SOC-off) dV fits.  All
-  !                               hole rates use the figure-consistent
+  !                               scalar-relativistic (SOC-off) dV fits.  Use
+  !                               gs=1 with spinor transdos and the SOC dV fit
+  !                               for a self-consistent SOC hole calculation;
+  !                               gs=2 uses the scalar-relativistic three-band
+  !                               DOS.  All hole rates use the figure-consistent
   !                               conventional-cell prefactor documented in
   !                               compute_maf_alloy_rates (8x the literal
   !                               printed a0^3/8 normalization of PRB 75 Eq. 6).
@@ -303,8 +306,8 @@
     alloy_label = ''
     dV_c2 = zero; dV_c1 = zero; dV_c0 = zero
     if (alloy) then
-       if (abs(gs-two) > 1.d-8) then
-          write(0,*) 'M-A/F alloy scattering requires scalar spin degeneracy gs=2 (SOC off)'
+       if (abs(gs-one) > 1.d-8 .and. abs(gs-two) > 1.d-8) then
+          write(0,*) 'M-A/F alloy scattering requires gs=1 (spinor/SOC) or gs=2 (scalar)'
           stop 1
        end if
        read(5,'(a)',iostat=io) dummyc
@@ -326,6 +329,14 @@
           stop 1
        end if
        alloy_param = lower_case(trim(adjustl(alloy_param)))
+       if (trim(alloy_param) == 'published-soc' .and. abs(gs-one) > 1.d-8) then
+          write(0,'(A)') 'WARNING: published-soc is the PRB 75 SOC dV fit; ' // &
+               'with gs=2 scalar DOS it is not self-consistent. Use gs=1 spinor data.'
+       end if
+       if (abs(gs-one) < 1.d-8 .and. trim(alloy_param) /= 'published-soc') then
+          write(0,'(A,A,A)') 'WARNING: spinor data (gs=1) with dV label "', &
+               trim(alloy_param), '" (SOC-off fit); use published-soc for SOC.'
+       end if
        call get_maf_hole_coeffs(alloy_param, dV_c2, dV_c1, dV_c0, alloy_label)
        if (volume <= zero) then
           write(0,*) 'invalid unit-cell volume for alloy scattering'
@@ -1948,9 +1959,15 @@
     !   Gamma(E) = (pi/hbar) x(1-x) a0^3 |dV|^2 [rho_+(E)+rho_-(E)]
     ! with the selected dV_h(x) from get_maf_hole_coeffs (published,
     ! published-soc, r2scan-raw, or r2scan-aligned).
-    ! The light- and heavy-hole DOS sum is taken directly from transdos
-    ! per spin; split-off and non-parabolic corrections beyond the actual
-    ! BoltzTraP bands are not added separately.
+    ! The valence DOS sum is taken directly from transdos and converted to
+    ! the paper's per-spin convention.  In a noncollinear spinor calculation
+    ! (SOC-on, gs=1) each Kramers pair is represented by two QE bands, so
+    ! transdos is the total (both-spin) DOS; dividing by two recovers the
+    ! per-spin LH+HH(+split-off) DOS of PRB 75.  For a scalar calculation
+    ! (SOC-off, gs=2) transdos is per-spin and the code's dos=transdos*gs
+    ! gives total DOS, which is again divided by two.  Thus rho below is
+    ! per-spin in both cases.  The SOC bands automatically exclude split-off
+    ! states from the thermally active region near the VBM when gs=1.
     !
     ! Figure-consistent normalization: PRB 75 prints a0^3/8 in Eq. (6), but
     ! its Fig. 1 scattering rates and Fig. 2 alloy-limited mobilities are
@@ -1986,9 +2003,12 @@
       rates = zero
 
       do i = loc_min, loc_max
-         ! dos(i)/gs is the per-spin DOS per primitive cell; divide by the
-         ! cell volume to obtain states/(eV*m^3).
-         rho = max(dos(i)/gs/volume, zero)
+         ! dos(i)=transdos*gs.  For gs=2 scalar BoltzTraP transdos is
+         ! per-spin, so dos/2 is per-spin; for gs=1 SOC BoltzTraP transdos
+         ! already contains both Kramers partners (total spinor DOS), so
+         ! dos/2 is again the per-spin DOS used by PRB 75 Eq. (6).
+         ! Divide by the cell volume to obtain states/(eV*m^3).
+         rho = max(dos(i)/two/volume, zero)
          if (en(i) >= ec) then
             rates(1,i) = pref_el * rho * v_delta*v_delta / 6.0_dp
             rates(2,i) = pref_el * rho * v_delta_g*v_delta_g / 6.0_dp

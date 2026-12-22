@@ -152,7 +152,8 @@ the condensed sequence is:
    containing `x_Ge` in `[0,1]`, optionally followed by a parameter-set label
    (`published` default, `published-soc`, `r2scan-raw`/`r2scan`/`r2scan-relaxed`,
    or `r2scan-aligned`), immediately after line 8 (`eph-alloy`) or after line 9
-   (`tf-eph-alloy`/`imp-alloy`); alloy modes require `gs=2`. The r2SCAN
+   (`tf-eph-alloy`/`imp-alloy`); alloy modes accept `gs=1` (spinor/SOC
+   BoltzTraP DOS) or `gs=2` (scalar). The r2SCAN
    labels change only the p-type `dV_h(x)` fit; n-type alloy channels remain
    the published PRL 97 parameterization. Hole rates use the
    figure-consistent conventional-cell `a0^3 = 4*volume` prefactor (8x the
@@ -187,9 +188,14 @@ the condensed sequence is:
   `noncolin=.true., lspinorb=.true.` in QE inputs. The converter writes
   `prefix.energyso` and the external eigenvalue file; set `tau.in` spin
   degeneracy (`gs`) to `1`. `--soc` forces spinor handling if the marker is
-  absent. A full SOC production run requires a fully relativistic UPF; the
-  current smoke tests cover scalar, noncollinear-without-SOC, and synthetic
-  SOC parsing branches.
+  absent. `tau.epic.x` now supports alloy scattering with `gs=1` spinor DOS:
+  BoltzTraP spinor `transdos` counts both Kramers partners, so the alloy
+  routine divides it by two to recover the PRB 75 per-spin convention. Pair
+  `gs=1` with the PRB 75 SOC-on `published-soc` hole fit; scalar-relativistic
+  `r2scan-*` fits are meant for `gs=2`. Mismatched pairings emit a warning.
+  Because QE 8 rejects noncollinear meta-GGA, SOC validation uses matched
+  fully-relativistic LDA/PBE endpoints; see
+  [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md).
 
 ## GPU acceleration and performance
 
@@ -235,12 +241,14 @@ the condensed sequence is:
   `calculation='nscf'` (`verbosity='high'`).
 - `tau.epic.x` CRTA mode requires the `.epic.g2` header for band edges and
   does not emit `tau.dat`/`invtau.dat`; its sigma, mobility, PF and kappa are
-  per unit relaxation time (the file headers say so). Full SOC DFPT still
-  requires a fully relativistic pseudopotential and a production test.
+  per unit relaxation time (the file headers say so). Full spinor SOC
+  alloy + e-ph endpoint tests (x=0 and x=0.30, FR-LDA) are documented in
+  `docs/ALLOY_R2SCAN_SUPERCELL.md` section 6.12; final SOC production still
+  needs converged q/k grids and matched NLCC/d fully-relativistic pseudos.
  - Alloy scattering uses selectable M-A/F parameter sets. `published`
   (default) uses PRL 97, 096606 (2006) electron coefficients and PRB 75,
   155201 (2007) scalar-relativistic no-SOC hole `dV`; `published-soc` uses
-  the PRB 75 SOC-on fit for comparison; `r2scan-raw` and `r2scan-aligned` use the fully
+  the PRB 75 SOC-on fit (pair with `gs=1` spinor DOS); `r2scan-raw` and `r2scan-aligned` use the fully
   relaxed 64-atom HGH-parent r2SCAN hole fits documented in
   [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md) section
   6.9. Electron V_Delta/V_Delta_g/V_Delta_f remain the published PRL 97
@@ -250,7 +258,9 @@ the condensed sequence is:
   `x_Ge <= 0.30`; Delta-L/L channels and strain-induced valley splitting are
   not included. Hole rates use the chosen fit and the total LH+HH DOS from
   `transdos`, with the figure-consistent conventional-cell prefactor
-  `a0^3 = 4*volume` (8x literal printed `a0^3/8`). The model requires `gs=2` and
+  `a0^3 = 4*volume` (8x literal printed `a0^3/8`). The model accepts `gs=1`
+  (spinor/SOC BoltzTraP DOS, converted to PRB 75 per-spin DOS by `/2`) or
+  `gs=2` (scalar per-spin transdos), and
  `crta-alloy` is rejected. The new r2SCAN fits carry the documented
  supercell/far-field caveats; benchmark-level mobility recalculation is
  recorded in `docs/ALLOY_R2SCAN_SUPERCELL.md` and is not a converged SiGe

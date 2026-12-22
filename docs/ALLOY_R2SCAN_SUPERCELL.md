@@ -981,6 +981,46 @@ inconsistent ingredients and is withdrawn; a spinor-bands + `gs=1` alloy
 calculation is needed. Production tables remain consistently
 scalar-relativistic (SOC-off).
 
+### 6.12 Spinor SOC hole alloy scattering and FR-LDA endpoint validation (2026-12-22)
+
+`tau.epic.x` (`src/qe8-overlay/PHonon/PH/tau.epic.f90`) now supports alloy
+scattering with `gs=1` spinor/SOC BoltzTraP data:
+
+- The old `gs=2`-only guard is removed; `gs=1` and `gs=2` are accepted.
+- Alloy DOS uses the PRB 75 per-spin convention. Scalar `transdos` is
+  per-spin and spinor `transdos` counts both Kramers partners (total spinor
+  DOS); after the interior `dos=transdos*gs` conversion, `rho=dos/2/V`
+  gives per-spin DOS for both. The previous `dos/gs/V` gave scalar per-spin
+  but doubled the SOC alloy rate.
+- `published-soc` (PRB 75 SOC-on `dV_h`) is intended for `gs=1` spinor data;
+  mismatched pairings emit warnings. Scalar production results are unchanged
+  (x=0 recheck: 1720/1314 cm2/Vs).
+
+Matched FR-LDA (FR-ONCV PZ z4, lmax=1, no NLCC; VCA at x=0.30) SOC on/off
+endpoint tests (`soc_effect_literature/`, q=4^3, k=4^3, BoltzTraP lpfac=2,
+300 K, cm2/Vs):
+
+| x_Ge | SOC | e-ph e | e-ph h | alloy published e | alloy published h | alloy published-soc e | alloy published-soc h |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 0.00 | off | 1927 | 1555 | - | - | - | - |
+| 0.00 | on | 1929 | 1548 | - | - | - | - |
+| 0.30 | off | 1357 | 943 | 604.9 | 131.5 | n/a | n/a |
+| 0.30 | on | 1541 | 1651 | 639.9 | 200.9 | 639.9 | 157.9 |
+
+At x=0.30 the harmonic alloy-only hole mobility is 152.8 (SOC off/no-SOC dV)
+vs 174.6 (SOC on/SOC dV), total hole mobility 131.5 -> 157.9 (+20%);
+PRB 75 theory curves are ~203 alloy-only and ~196 total. Pure-Si SOC changes
+hole e-ph by only -0.5% (0.044 eV split-off), confirming that the x=0
+hole/experiment discrepancy (~1555-1927 vs 450) is not a SOC effect.
+Applying the FR SOC/off rate ratios to the scalar r2SCAN production at
+x=0.30 gives an approximate hybrid estimate: e-ph 1795, alloy-only
+171-230, total 156 (raw) / 174 (published) / 204 (aligned) cm2/Vs.
+This is a sensitivity estimate because the FR endpoints use LDA/FR-ONCV
+pseudopotentials without NLCC/d (Ge has no 3d semicore), while production
+uses scalar r2SCAN bands plus HGH-LDA phonons. Full source data:
+`/home/wug/SiGe_mobility/soc_effect_literature/RESULTS_SOC.md` and
+`soc_results.json`.
+
 Caveats: HGH parent pseudopotentials have no NLCC (Ge has an l=2 d
 projector, Si does not); q=4^3 is the minimum requested mesh, not the
 preferred 11^3; finite-temperature SMRTA and no SOC in production tables

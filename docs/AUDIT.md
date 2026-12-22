@@ -230,8 +230,11 @@ in `[0,1]`, optionally followed by an alloy parameter-set label
 (`published`, `r2scan-raw`/`r2scan`/`r2scan-relaxed`, or `r2scan-aligned`),
 placed after line 8 for `eph-alloy` or after line 9 for
 `tf-eph-alloy`/`imp-alloy`. Omitted labels keep `published`. Old inputs
-without the suffix are unchanged. The mode requires scalar spin degeneracy
-`gs=2` (SOC off). The model supports the published Murphy-Armando/Fahy
+without the suffix are unchanged. The mode accepts spinor/SOC `gs=1` or scalar
+`gs=2` DOS; the alloy routine converts the spinor transdos (which includes both
+Kramers partners) by dividing by two to match PRB 75's per-spin DOS convention.
+Pair `gs=1` with `published-soc` for a self-consistent SOC hole calculation;
+the scalar fits are meant for `gs=2`. The model supports the published Murphy-Armando/Fahy
 parameterizations and the relaxed 64-atom HGH-parent r2SCAN hole fits:
 
 - Conduction electrons (Delta valleys): PRL 97, 096606 (2006), Eq. (1) and
