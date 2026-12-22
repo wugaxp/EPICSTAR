@@ -954,22 +954,32 @@ experimental Vegard lattice `a(x)=5.43102+0.22689x` Angstrom. Results
 | 0.25 | 567.9 | 140.1 | 178.3 | 154.0 | 121.9 | 317.2/233.8 |
 | 0.30 | 528.2 | 130.8 | 168.1 | 144.7 | 114.2 | 101.5/190.5 |
 
-The `r2scan-aligned` hole curve agrees with PRB 75 Fig. 2 within ~3-15% at
-15-30% Ge and with the NSM linear guide within experimental scatter; the
-recommended `r2scan-raw` fit is 15-25% lower. The x=0 hole endpoint (1314)
-remains the known DFT effective-mass overestimate (the EPIC STAR paper
-reports ~840 vs experiment ~450 cm^2/Vs). Electron results are within
-~30% of PRL 97 Fig. 2 over 0-30% Ge.
+Electron results agree with the digitized PRL 97 Fig. 2 theoretical curve
+within ~10-15% for 5-30% Ge and lie inside its experimental scatter; the
+NSM linear electron extrapolation (`1396-4315x`, 101 cm^2/Vs at x=0.30) is
+not a reliable high-x benchmark. The `r2scan-aligned` hole curve is +14%,
+-2%, -7%, -11%, -13%, -14% relative to the PRB 75 Fig. 2 theoretical total
+at x=0.05,...,0.30; `r2scan-raw` is 0 to -33% lower. The aligned values sit
+near the lower edge of the polycrystalline experimental scatter. The x=0
+hole endpoint (1314) remains the known DFT/EPIC-STAR overestimate (the EPIC
+STAR paper reports LDA ~840 vs experiment ~450 cm^2/Vs). The scalar
+three-band DOS overcounts thermal valence phase space relative to the SOC
+LH+HH model by up to ~1/3 at x=0.30, inflating the raw alloy-only rate and
+partly compensating via the lower aligned dV.
 
 **SOC sensitivity (x=0.30, matched FR ONCV z4 LDA, q=4^3):** QE 8 refuses
 noncollinear meta-GGA (`Non-collinear Meta-GGA not implemented`). With the
 same fully-relativistic pseudopotential, turning `lspinorb` on changes
 e-ph-only mobility from 1357 to 1541 (electron) and 943 to 1651 (hole,
 because the ~0.136 eV split-off separation removes final hole states near
-the VBM). The PRB 75 SOC-on `dV` fit increases hole alloy rates by ~1.32x
-and lowers alloy-dominated total hole mobility by ~15-20%; combining both
-effects at x=0.30 gives ~120 cm^2/Vs vs 145 (published scalar-dV). This is
-a sensitivity estimate, not an r2SCAN+noncollinear production calculation.
+the VBM). The PRB 75 SOC-on `dV` fit alone increases the hole matrix element
+squared by ~1.32x, but applying it to the scalar three-band DOS is not a
+consistent SOC calculation: a spinor treatment also removes the split-off
+band from the thermal final-state phase space, reducing the alloy rate by
+up to ~1/3. The earlier -15 to -20% "net SOC" estimate mixed these
+inconsistent ingredients and is withdrawn; a spinor-bands + `gs=1` alloy
+calculation is needed. Production tables remain consistently
+scalar-relativistic (SOC-off).
 
 Caveats: HGH parent pseudopotentials have no NLCC (Ge has an l=2 d
 projector, Si does not); q=4^3 is the minimum requested mesh, not the
