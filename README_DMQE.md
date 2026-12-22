@@ -150,11 +150,14 @@ the condensed sequence is:
    (`eph-alloy`, `tf-eph-alloy`, `imp-alloy`) to add elastic
    Murphy-Armando/Fahy alloy scattering. For `-alloy` modes add one line
    containing `x_Ge` in `[0,1]`, optionally followed by a parameter-set label
-   (`published` default, `r2scan-raw`/`r2scan`/`r2scan-relaxed`, or
-   `r2scan-aligned`), immediately after line 8 (`eph-alloy`) or after line 9
+   (`published` default, `published-soc`, `r2scan-raw`/`r2scan`/`r2scan-relaxed`,
+   or `r2scan-aligned`), immediately after line 8 (`eph-alloy`) or after line 9
    (`tf-eph-alloy`/`imp-alloy`); alloy modes require `gs=2`. The r2SCAN
    labels change only the p-type `dV_h(x)` fit; n-type alloy channels remain
-   the published PRL 97 parameterization.
+   the published PRL 97 parameterization. Hole rates use the
+   figure-consistent conventional-cell `a0^3 = 4*volume` prefactor (8x the
+   literal PRB 75 printed `a0^3/8`) that reproduces PRB 75 Figs. 1-2 and
+   experiment; electron rates keep `a0^3/8`.
    Line 8 is the optional `.froh` filename. Line 9 provides `n_imp eps_r`
    for `tf-eph` and `imp`; when a `.froh` file supplies `eps_r`, a
    `0.0 0.0` placeholder is accepted. The energy step in `epic.in` must
@@ -236,7 +239,8 @@ the condensed sequence is:
   requires a fully relativistic pseudopotential and a production test.
  - Alloy scattering uses selectable M-A/F parameter sets. `published`
   (default) uses PRL 97, 096606 (2006) electron coefficients and PRB 75,
-  155201 (2007) hole `dV`; `r2scan-raw` and `r2scan-aligned` use the fully
+  155201 (2007) scalar-relativistic no-SOC hole `dV`; `published-soc` uses
+  the PRB 75 SOC-on fit for comparison; `r2scan-raw` and `r2scan-aligned` use the fully
   relaxed 64-atom HGH-parent r2SCAN hole fits documented in
   [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md) section
   6.9. Electron V_Delta/V_Delta_g/V_Delta_f remain the published PRL 97
@@ -244,8 +248,9 @@ the condensed sequence is:
   with r2SCAN. Electron rates include Delta intravalley and Delta-g/f
   intervalley channels with the 6-valley-weighted BoltzTraP DOS for Si-rich
   `x_Ge <= 0.30`; Delta-L/L channels and strain-induced valley splitting are
-  not included. Hole rates use the scalar-relativistic (SOC-off) chosen fit
-  and the total LH+HH DOS from `transdos`. The model requires `gs=2` and
+  not included. Hole rates use the chosen fit and the total LH+HH DOS from
+  `transdos`, with the figure-consistent conventional-cell prefactor
+  `a0^3 = 4*volume` (8x literal printed `a0^3/8`). The model requires `gs=2` and
  `crta-alloy` is rejected. The new r2SCAN fits carry the documented
  supercell/far-field caveats; benchmark-level mobility recalculation is
  recorded in `docs/ALLOY_R2SCAN_SUPERCELL.md` and is not a converged SiGe

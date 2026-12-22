@@ -175,10 +175,10 @@ For Si/SiGe (nonpolar) no `.froh` file is needed. For polar materials,
 | `6.5 6.51` | lowest and highest chemical potential in eV; an optional third number is a conduction-band scissor shift in eV |
 | `2` | number of chemical potential samples; an optional second number sets a fixed signed carrier density in m^-3 (positive n-type, negative p-type) |
 | `imp` | scattering mechanisms: `crta` (constant relaxation time), `eph` (intrinsic el-ph), `tf-eph` (Thomas-Fermi-screened el-ph), or `imp` (TF-screened el-ph + ionized impurity). Append `-alloy` (`eph-alloy`, `tf-eph-alloy`, `imp-alloy`) to add M-A/F alloy scattering; CRTA cannot be combined with alloy. |
-| `39.14770475` | primitive unit-cell volume in Ang^3. For M-A/F alloy scattering the per-atom volume is `a0^3/8 = volume/2` (two-atom diamond primitive cell). |
+| `39.14770475` | primitive unit-cell volume in Ang^3. The per-atom volume is `a0^3/8 = volume/2` and the conventional cubic-cell volume is `a0^3 = 4*volume` for the two-atom primitive diamond cell. Electron alloy rates use `a0^3/8`; hole rates use the figure-consistent `a0^3` normalization described below. |
 | (blank) or `prefix.dyn1.froh` | `.froh` filename; leave blank to omit the Frohlich correction |
 | `0.0 14.323856554` | impurity density (m^-3) and averaged dielectric constant; required for `tf-eph` and `imp`. Set `n_imp=0` for charge neutrality. When a `.froh` file is given, `eps_r=0` is accepted as a placeholder and the dielectric constant from `.froh` is used |
-| `0.05 [parameter_set]` (`-alloy` modes) | Ge mole fraction `x_Ge` in `[0,1]`, optionally followed by an alloy parameter-set label: `published` (default; PRB 75/PRL 97), `r2scan-raw` (alias `r2scan`, `r2scan-relaxed`; relaxed 64-atom HGH r2SCAN raw N*dE fit), or `r2scan-aligned` (relaxed 64-atom aligned fit). Place this line immediately after line 8 for `eph-alloy`, or after line 9 for `tf-eph-alloy`/`imp-alloy`. Requires scalar spin degeneracy `gs=2` (SOC off). |
+| `0.05 [parameter_set]` (`-alloy` modes) | Ge mole fraction `x_Ge` in `[0,1]`, optionally followed by an alloy parameter-set label: `published` (default; PRB 75 no-SOC hole fit + PRL 97 electron fit), `published-soc` (PRB 75 SOC-on hole fit for comparison), `r2scan-raw` (alias `r2scan`, `r2scan-relaxed`; relaxed 64-atom HGH r2SCAN raw N*dE fit), or `r2scan-aligned` (relaxed 64-atom aligned fit). Place this line immediately after line 8 for `eph-alloy`, or after line 9 for `tf-eph-alloy`/`imp-alloy`. Requires scalar spin degeneracy `gs=2` (SOC off). |
 
 If line 5 contains a second number (fixed carrier density), one chemical
 potential is found by bisection and the chemical-potential scan is disabled.
@@ -197,8 +197,11 @@ Murphy-Armando/Fahy first-principles parameterizations for Si1-xGex:
   retained for all labels because those channels have not been re-extracted
   with r2SCAN;
 - holes: light-/heavy-hole scattering from PRB 75, 155201 (2007), Eq. (6),
-  using a selectable scalar-relativistic (SOC-off) `dV_h(x)`:
-  - `published` (default): `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV`;
+  using a selectable `dV_h(x)`:
+  - `published` (default): scalar-relativistic (SOC-off)
+    `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV`;
+  - `published-soc`: PRB 75 SOC-on fit
+    `dV = 0.1662*x^2 - 0.1061*x + 0.8049 eV` (sensitivity comparison);
   - `r2scan-raw` (`r2scan`/`r2scan-relaxed`): fully relaxed 64-atom
     HGH-parent r2SCAN raw `N*dE` fit,
     `dV = -0.01569828*x^2 + 0.04229629*x + 0.71739845 eV`;
@@ -206,6 +209,12 @@ Murphy-Armando/Fahy first-principles parameterizations for Si1-xGex:
     `dV = 0.25253308*x^2 - 0.15827573*x + 0.65218451 eV`.
   The r2SCAN labels are documented with their finite-size caveats in
   [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md).
+  The hole prefactor uses the conventional-cell volume `a0^3 = 4*volume`
+  (8 times the literal `a0^3/8` printed in PRB 75 Eq. (6)): the printed
+  normalization is 8x too weak to reproduce PRB 75 Figs. 1-2 (alloy rates
+  and mobilities) and gives 3-4x too-high p-type total mobilities vs the
+  published/experimental curves. This is documented as the
+  figure-consistent normalization in `tau.epic.f90`.
 
 The alloy rate is added to the SMRTA total scattering rate (rates add:
 `1/tau = sum_i 1/tau_i`, not mobilities) and written to

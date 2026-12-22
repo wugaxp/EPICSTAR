@@ -67,14 +67,21 @@ VCA+Ge-defect cell and a VCA+Si-defect cell are needed at intermediate `x`.
 At `x=0`, the `Si` defect is the pure-Si host; at `x=1`, the `Ge` defect is
 the pure-Ge host.
 
-The p-type alloy rate used by EPIC STAR is (PRB 75, Eq. (6))
+The p-type alloy rate used by EPIC STAR follows PRB 75, Eq. (6).  The
+figure-consistent production normalization is
 
 \[
-\Gamma_v(E)=\frac{\pi}{\hbar}x(1-x)\frac{a_0^3}{8}
+\Gamma_v(E)=\frac{\pi}{\hbar}x(1-x)a_0^3
 |\delta V|^2\left[\rho_+(E)+\rho_-(E)\right],
 \qquad
-\frac{a_0^3}{8}=\frac{\text{primitive-cell volume}}{2}.
+a_0^3=4\,V_{\rm prim}=8\frac{a_0^3}{8}.
 \]
+
+The paper prints `a0^3/8`, but its Fig. 1 rates and Fig. 2 alloy-limited
+mobilities (and experimental p-SiGe agreement) require the 8x-larger
+conventional-cell prefactor above; the literal printed value gives
+alloy-limited mobilities ~8x too high.  `tau.epic.x` uses this
+figure-consistent `a0^3` prefactor for holes; electron rates keep `a0^3/8`.
 
 The composition factor `x(1-x)` is already outside `dV` and must not be
 included again during the supercell extraction. The existing no-SOC fit is
@@ -837,6 +844,9 @@ uniform benchmark data below, the fixed Si benchmark volume was retained
 to isolate the parameter change; the r2SCAN volume option is available in
 the recalculation script.
 
+**Note (superseded):** the hole values in the table below were produced
+before the figure-consistent hole prefactor fix (8x too-weak hole alloy
+rate) and are retained only as historical parameter-set regression output.
 **Benchmark-level mobility recalculation.** Using the fixed shipped Si
 benchmark `transdos`, `sigxx`, and `epic.g2` data (24x24x24 NSCF benchmark,
 T=300 K, `eph-alloy`, evaluated in the nondegenerate plateau at `mu=6.5 eV`)
@@ -924,6 +934,47 @@ Reproduction data and script:
 
 - `/home/wug/SiGe_mobility/epicstar_r2scan_mobility/electron_effect/`
 - `scripts/alloy_r2scan/analyze_electron_alloy.py`
+
+### 6.11 VCA r2SCAN production mobilities, 0-30% Ge (2026-12-22)
+
+Composition-specific VCA r2SCAN SCF/NSCF (24x24x24) plus LDA DFPT/EPA
+(q=4x4x4), BoltzTraP `lpfac=5`, EPIC STAR and corrected hole alloy rates
+were run at x = 0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30 using the linear
+experimental Vegard lattice `a(x)=5.43102+0.22689x` Angstrom. Results
+(cm^2/Vs, 300 K) are in `/home/wug/SiGe_mobility/vca_r2scan_production/RESULTS.md`,
+`mobility_summary.csv`, `mobility_summary.json`.
+
+| x_Ge | e e-ph+alloy | h e-ph+alloy r2scan-raw | h r2scan-aligned | h published | h published-SOC-dV | exp guide e/h |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0.00 | 1720.0 | 1314.0 | 1314.0 | 1314.0 | 1314.0 | 1396/450 |
+| 0.05 | 1054.0 | 344.9 | 394.3 | 359.8 | 300.0 | 1180/406.8 |
+| 0.10 | 832.8 | 229.5 | 273.9 | 243.9 | 197.5 | 964.5/363.5 |
+| 0.15 | 702.0 | 181.5 | 222.8 | 195.5 | 156.4 | 748.8/320.2 |
+| 0.20 | 620.4 | 155.2 | 194.6 | 169.1 | 134.4 | 533.0/277.0 |
+| 0.25 | 567.9 | 140.1 | 178.3 | 154.0 | 121.9 | 317.2/233.8 |
+| 0.30 | 528.2 | 130.8 | 168.1 | 144.7 | 114.2 | 101.5/190.5 |
+
+The `r2scan-aligned` hole curve agrees with PRB 75 Fig. 2 within ~3-15% at
+15-30% Ge and with the NSM linear guide within experimental scatter; the
+recommended `r2scan-raw` fit is 15-25% lower. The x=0 hole endpoint (1314)
+remains the known DFT effective-mass overestimate (the EPIC STAR paper
+reports ~840 vs experiment ~450 cm^2/Vs). Electron results are within
+~30% of PRL 97 Fig. 2 over 0-30% Ge.
+
+**SOC sensitivity (x=0.30, matched FR ONCV z4 LDA, q=4^3):** QE 8 refuses
+noncollinear meta-GGA (`Non-collinear Meta-GGA not implemented`). With the
+same fully-relativistic pseudopotential, turning `lspinorb` on changes
+e-ph-only mobility from 1357 to 1541 (electron) and 943 to 1651 (hole,
+because the ~0.136 eV split-off separation removes final hole states near
+the VBM). The PRB 75 SOC-on `dV` fit increases hole alloy rates by ~1.32x
+and lowers alloy-dominated total hole mobility by ~15-20%; combining both
+effects at x=0.30 gives ~120 cm^2/Vs vs 145 (published scalar-dV). This is
+a sensitivity estimate, not an r2SCAN+noncollinear production calculation.
+
+Caveats: HGH parent pseudopotentials have no NLCC (Ge has an l=2 d
+projector, Si does not); q=4^3 is the minimum requested mesh, not the
+preferred 11^3; finite-temperature SMRTA and no SOC in production tables
+remain systematic uncertainties.
 
 ## 7. References
 

@@ -379,7 +379,8 @@ Several things in this input changed or are easy to overlook:
 - For `-alloy` modes add one line containing the Ge mole fraction `x_Ge` in
   `[0,1]`, optionally followed by an alloy parameter-set label, immediately
   after line 8 (`eph-alloy`) or after line 9 (`tf-eph-alloy`/`imp-alloy`).
-  Labels are `published` (default; PRB 75/PRL 97), `r2scan-raw` (aliases
+  Labels are `published` (default; PRB 75 no-SOC hole + PRL 97 electron),
+  `published-soc` (PRB 75 SOC-on hole fit for comparison), `r2scan-raw` (aliases
   `r2scan`, `r2scan-relaxed`; relaxed 64-atom HGH-parent r2SCAN raw `N*dE`
   fit), or `r2scan-aligned` (relaxed 64-atom far-field aligned fit). For
   example, an intrinsic e-ph plus alloy input using the relaxed r2SCAN hole
@@ -443,12 +444,15 @@ parameterizations of Murphy-Armando, Fahy, and co-workers for Si1-xGex:
   (2007), Eq. (6),
 
   \[
-  \Gamma_v(E) = \frac{\pi}{\hbar} x(1-x)\frac{a_0^3}{8}
+  \Gamma_v(E) = \frac{\pi}{\hbar} x(1-x) a_0^3
   |\delta V|^2\left[\rho_+(E)+\rho_-(E)\right],
   \]
 
-  with a selectable scalar-relativistic (SOC-off) fit:
-  - `published`: `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV` (PRB 75);
+  with a selectable `dV_h(x)` fit:
+  - `published` (default): scalar-relativistic (SOC-off)
+    `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV` (PRB 75);
+  - `published-soc`: PRB 75 SOC-on fit
+    `dV = 0.1662*x^2 - 0.1061*x + 0.8049 eV` (sensitivity comparison);
   - `r2scan-raw`/`r2scan`/`r2scan-relaxed`:
     `dV = -0.01569828*x^2 + 0.04229629*x + 0.71739845 eV` (fully
     relaxed 64-atom HGH-parent r2SCAN raw `N*dE` fit);
@@ -456,6 +460,15 @@ parameterizations of Murphy-Armando, Fahy, and co-workers for Si1-xGex:
     `dV = 0.25253308*x^2 - 0.15827573*x + 0.65218451 eV` (same cells after
     far-field alignment; finite-size/alignment systematic documented in
     `ALLOY_R2SCAN_SUPERCELL.md`).
+
+  **Hole prefactor normalization:** PRB 75 Eq. (6) prints `a0^3/8`, but its
+  Fig. 1 rates and Fig. 2 alloy-limited mobilities are reproduced only by
+  the conventional-cell volume `a0^3 = 4*volume` (8x the printed
+  `a0^3/8`). Direct evaluation of the literal printed prefactor gives
+  alloy-limited mobilities ~8x too large and total p-type mobilities ~3x
+  above PRB 75 and experiment. `tau.epic.x` uses the figure-consistent
+  `a0^3` normalization for holes; n-type rates keep the PRL 97 `a0^3/8`
+  normalization, which reproduces PRL 97 Fig. 2.
   The LH+HH DOS sum is read directly from `transdos` per spin; the split-off
   band and additional non-parabolic corrections are not added separately.
   The n-type `V_Delta`, `V_Delta_g`, and `V_Delta_f` coefficients remain the

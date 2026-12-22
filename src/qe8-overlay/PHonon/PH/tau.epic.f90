@@ -37,7 +37,10 @@
   !                               immediately after line 8 for eph-alloy or
   !                               after line 9 for tf-eph-alloy/imp-alloy.
   !                               Labels (case-insensitive):
-  !                                 published       (default; PRB 75/PRL 97)
+  !                                 published       (default; PRB 75 no-SOC fit
+  !                                                  + PRL 97 electron fit)
+  !                                 published-soc   (PRB 75 SOC-on hole fit, for
+  !                                                  the SOC sensitivity check)
   !                                 r2scan-raw      (relaxed 64-atom HGH
   !                                                  r2SCAN raw N*dE fit;
   !                                                  aliases: r2scan, r2scan-relaxed)
@@ -48,8 +51,12 @@
   !                               V_Delta_f coefficients remain the published
   !                               PRL 97 Table II values because those channels
   !                               have not been re-extracted with r2SCAN.
-  !                               All labels use scalar-relativistic (SOC-off)
-  !                               parameters.
+  !                               Hole labels other than published-soc use
+  !                               scalar-relativistic (SOC-off) dV fits.  All
+  !                               hole rates use the figure-consistent
+  !                               conventional-cell prefactor documented in
+  !                               compute_maf_alloy_rates (8x the literal
+  !                               printed a0^3/8 normalization of PRB 75 Eq. 6).
   !
   ! Units/conventions in this QE8 port:
   !   * BoltzTraP energies are read in Ry and converted to eV; the transport
@@ -1875,11 +1882,14 @@
       end do
     end function lower_case
 
-    ! get_maf_hole_coeffs: select the scalar-relativistic hole alloy
-    ! parameterization dV_h(x) = c2*x^2 + c1*x + c0 (x = Ge fraction).
+    ! get_maf_hole_coeffs: select the hole alloy parameterization
+    ! dV_h(x) = c2*x^2 + c1*x + c0 (x = Ge fraction).
     !
     ! published:
     !   PRB 75, 155201 (2007) no-SOC fit.
+    ! published-soc:
+    !   PRB 75, 155201 (2007) fit including spin-orbit coupling
+    !   dV_h(x) = 0.1662 x^2 - 0.1061 x + 0.8049 eV.
     ! r2scan-raw / r2scan-relaxed / r2scan:
     !   fit to the fully relaxed 64-atom HGH-parent r2SCAN supercell raw
     !   N*dE values (x = 0.0,0.1,0.2,0.3; max residual 3.5e-5 eV),
@@ -1899,6 +1909,11 @@
          c1 = -0.0787_dp
          c0 = 0.6992_dp
          label = 'published PRB 75, 155201 (2007) scalar-relativistic fit'
+      case ('published-soc')
+         c2 = 0.1662_dp
+         c1 = -0.1061_dp
+         c0 = 0.8049_dp
+         label = 'published PRB 75, 155201 (2007) SOC fit'
       case ('r2scan', 'r2scan-raw', 'r2scan-relaxed')
          c2 = -0.01569828_dp
          c1 = 0.04229629_dp
@@ -1911,7 +1926,7 @@
          label = 'r2SCAN HGH-parent relaxed 64-atom far-field aligned fit'
       case default
          write(0,'(2A)') 'unknown alloy parameter set: ', trim(param)
-         write(0,*) 'valid values: published, r2scan-raw (aliases r2scan, r2scan-relaxed), r2scan-aligned'
+         write(0,*) 'valid values: published, published-soc, r2scan-raw (aliases r2scan, r2scan-relaxed), r2scan-aligned'
          stop 1
       end select
     end subroutine get_maf_hole_coeffs
@@ -1930,12 +1945,20 @@
     ! transdos is not valley-resolved and L valleys are remote for x_Ge<=0.30.
     !
     ! Valence (PRB 75, 155201 (2007), Eq. (6)):
-    !   Gamma(E) = (pi/hbar) x(1-x) (a0^3/8) |dV|^2 [rho_+(E)+rho_-(E)]
-    ! with the scalar-relativistic (SOC-off) dV_h(x) from
-    ! get_maf_hole_coeffs (published, r2scan-raw, or r2scan-aligned).
+    !   Gamma(E) = (pi/hbar) x(1-x) a0^3 |dV|^2 [rho_+(E)+rho_-(E)]
+    ! with the selected dV_h(x) from get_maf_hole_coeffs (published,
+    ! published-soc, r2scan-raw, or r2scan-aligned).
     ! The light- and heavy-hole DOS sum is taken directly from transdos
     ! per spin; split-off and non-parabolic corrections beyond the actual
     ! BoltzTraP bands are not added separately.
+    !
+    ! Figure-consistent normalization: PRB 75 prints a0^3/8 in Eq. (6), but
+    ! its Fig. 1 scattering rates and Fig. 2 alloy-limited mobilities are
+    ! reproduced by the prefactor with a0^3 (the full conventional cubic-cell
+    ! volume, i.e. 8 * a0^3/8) and agree there with experiment.  The literal
+    ! printed normalization gives alloy-limited hole mobilities ~8x too large
+    ! and a total p-type mobility ~3x above the PRB 75/experiment curves.
+    ! pref_h below therefore uses a0^3 = 4*volume_primitive = 8*a0cube8.
     !
     ! Inputs en/dos are the converted BoltzTraP grid (en in eV, dos in
     ! states/eV per cell including spin); gs is the spin degeneracy.  The
@@ -1949,16 +1972,17 @@
       real(dp), intent(in) :: c2_dV, c1_dV, c0_dV
       real(dp), intent(out) :: rates(:,:)
       integer :: i
-      real(dp) :: rho, a0cube8, v_delta, v_delta_g, v_delta_f, dV_p
+      real(dp) :: rho, a0cube8, a0cube, v_delta, v_delta_g, v_delta_f, dV_p
       real(dp) :: pref_el, pref_h
 
       a0cube8 = volume / two
+      a0cube  = 4.0_dp * volume
       v_delta   = 0.1691_dp*x_ge*x_ge - 0.0644_dp*x_ge + 0.5418_dp
       v_delta_g = 0.0457_dp*x_ge - 0.5267_dp
       v_delta_f = -0.0415_dp*x_ge - 0.4641_dp
       dV_p      = c2_dV*x_ge*x_ge + c1_dV*x_ge + c0_dV
       pref_el   = tpi/hbar * x_ge*(one-x_ge) * a0cube8
-      pref_h    = pi/hbar * x_ge*(one-x_ge) * a0cube8
+      pref_h    = pi/hbar * x_ge*(one-x_ge) * a0cube
       rates = zero
 
       do i = loc_min, loc_max

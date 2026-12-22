@@ -241,11 +241,16 @@ parameterizations and the relaxed 64-atom HGH-parent r2SCAN hole fits:
   `(V_Delta^2 + V_Delta_g^2 + 4 V_Delta_f^2) * rho_Delta,total / 6` with the
   `2*pi/hbar` prefactor. The code uses the spin-resolved BoltzTraP DOS
   (`transdos` is states/Ry/spin; the existing `gs` conversion is retained).
-- Valence holes: PRB 75, 155201 (2007), Eq. (6), using a scalar-relativistic
-  (SOC-off) `dV(x)` and the full LH+HH DOS from `transdos` per spin. The
-  light- and heavy-hole angular factor is already contained in the `pi/hbar`
-  prefactor of that equation. Selectable fits:
-  - `published` (default): `dV = 0.1250 x^2 - 0.0787 x + 0.6992 eV`;
+- Valence holes: PRB 75, 155201 (2007), Eq. (6), using the full LH+HH DOS
+  from `transdos` per spin. The prefactor uses the figure-consistent
+  conventional-cell volume `a0^3 = 4*volume` (8x the literal printed
+  `a0^3/8`), which reproduces PRB 75 Figs. 1-2 and experimental p-SiGe
+  mobilities; the literal printed normalization underestimates hole alloy
+  rates by 8x. Selectable fits:
+  - `published` (default): scalar-relativistic (SOC-off)
+    `dV = 0.1250 x^2 - 0.0787 x + 0.6992 eV`;
+  - `published-soc`: PRB 75 SOC-on fit
+    `dV = 0.1662 x^2 - 0.1061 x + 0.8049 eV` (sensitivity comparison);
   - `r2scan-raw` (aliases `r2scan`, `r2scan-relaxed`): fully relaxed
     64-atom HGH-parent r2SCAN raw `N*dE` fit,
     `dV = -0.01569828 x^2 + 0.04229629 x + 0.71739845 eV`;
@@ -257,7 +262,9 @@ parameterizations and the relaxed 64-atom HGH-parent r2SCAN hole fits:
   published PRL 97 values for every label; n-type channels were not
   re-extracted with r2SCAN.
 - The per-atom volume is `a0^3/8 = volume/2` for the two-atom primitive
-  diamond cell. The composition factor `x(1-x)` is applied once. The
+  diamond cell; electron rates use it directly, while hole rates use
+  `a0^3 = 4*volume` for the PRB 75 figure-consistent normalization.
+  The composition factor `x(1-x)` is applied once. The
   resulting rates are stored in `prefix.invtau_alloy.dat` with columns
   `mu (eV)`, `E (eV)`, `P_intra`, `P_inter_g`, `P_inter_f`, `P_total` in
   s^-1 (for holes `P_intra = P_total` and the intervalley columns are zero).
@@ -293,7 +300,10 @@ Validation performed:
   `(dV_label/dV_published)^2` to the printed precision, conduction rates are
   unchanged (published n-type coefficients), `x_Ge=0` gives zero alloy rates
   and the non-alloy mobility, and aliases/case-insensitive labels agree.
-  Benchmark-level mobility recalculation with the fixed Si electronic data
+  **Note:** the hole-mobility rows below were generated with the literal
+  printed `a0^3/8` hole prefactor before the PRB 75 figure normalization was
+  fixed; they are superseded for production interpretation. Benchmark-level
+  mobility recalculation with the fixed Si electronic data
   (not converged SiGe production) gives:
 
   | x_Ge | electron published/raw/aligned (cm²/Vs) | hole published (cm²/Vs) | hole r2scan-raw (cm²/Vs) | hole r2scan-aligned (cm²/Vs) |
