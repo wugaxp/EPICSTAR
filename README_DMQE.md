@@ -243,8 +243,10 @@ the condensed sequence is:
   does not emit `tau.dat`/`invtau.dat`; its sigma, mobility, PF and kappa are
   per unit relaxation time (the file headers say so). Full spinor SOC
   alloy + e-ph endpoint tests (x=0 and x=0.30, FR-LDA) are documented in
-  `docs/ALLOY_R2SCAN_SUPERCELL.md` section 6.12; final SOC production still
-  needs converged q/k grids and matched NLCC/d fully-relativistic pseudos.
+  `docs/ALLOY_R2SCAN_SUPERCELL.md` section 6.12; the scalar q=8^3/nk=8^3
+  production recalculation is in section 6.14, while final SOC production
+  still needs matched NLCC/d fully-relativistic pseudos and a noncollinear
+  r2SCAN path.
  - Alloy scattering uses selectable M-A/F parameter sets. `published`
   (default) uses PRL 97, 096606 (2006) electron coefficients and PRB 75,
   155201 (2007) scalar-relativistic no-SOC hole `dV`; `published-soc` uses

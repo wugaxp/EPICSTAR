@@ -1062,6 +1062,36 @@ only ~1-2.5%. Both q and k must be converged together (target q>=8, nk>=8
 or q=11,nk>=11 with matched external eigenvalues/Wannier interpolation)
 before treating the production mobility table as quantitative.
 
+### 6.14 Completed q=8^3/nk=8^3 production recalculation (2026-12-23)
+
+All seven VCA r2SCAN compositions were rerun on the q=8^3/nk=8^3 DFPT/EPA
+grid using matching shifted-8^3 r2SCAN external eigenvalues (2048 expanded
+points) and the existing 24^3 BoltzTraP lpfac=5 transport functions. The
+8 GiB RTX 2060 SUPER GPUs used the DFPT device engine for high-symmetry q
+points with `QE_PH_NZ=0 QE_PH_SP=0`, but fell back to the stock single-rank
+solver once the nk=8 perturbation session exceeded device memory; production
+therefore ran on 14-rank CPU lanes (6 ranks for x=0.00) and no GPU result is
+used. Values are 300 K scalar gs=2 mobilities in cm^2/Vs:
+
+| x_Ge | e e-ph | e alloy | h e-ph | h alloy published | h raw | h aligned | h published-SOC dV |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.00 | 1775.0 | — | 975.0 | — | — | — | — |
+| 0.05 | 1701.0 | 1203.0 | 974.6 | 356.3 | 341.8 | 389.7 | 298.0 |
+| 0.10 | 1585.0 | 917.4 | 927.2 | 239.8 | 226.0 | 268.7 | 195.0 |
+| 0.15 | 1529.0 | 765.7 | 924.4 | 192.8 | 179.1 | 219.2 | 154.7 |
+| 0.20 | 1488.0 | 673.2 | 920.2 | 167.0 | 153.5 | 191.8 | 133.1 |
+| 0.25 | 1455.0 | 612.8 | 916.5 | 152.1 | 138.6 | 175.8 | 120.7 |
+| 0.30 | 1418.0 | 566.7 | 914.6 | 142.9 | 129.4 | 165.8 | 113.2 |
+
+Compared with the q=4^3/nk=4^3 baseline, the p-type alloy total changes
+by at most about -1.9% (aligned) across x=0.05-0.30, while the e-ph-only
+electron mobility rises by about 17-20% at x>0 and the total electron
+mobility rises by 7-14%. At x=0 the pure-Si hole e-ph mobility falls from
+1314 to 975 cm^2/Vs. Full records are in
+`/home/wug/SiGe_mobility/vca_r2scan_q8nk8_production/` (`RESULTS.md`,
+`mobility_summary.csv/json`). The scalar HGH-parent and noncollinear-r2SCAN
+caveats of sections 6.9 and 6.12 remain.
+
 ## 7. References
 
 - S. Joyce, F. Murphy-Armando, and S. Fahy, "First-principles calculation of
