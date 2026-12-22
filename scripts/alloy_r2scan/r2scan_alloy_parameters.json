@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "description": "Selected EPIC STAR M-A/F alloy-scattering parameters and relaxed HGH-parent r2SCAN benchmark data.",
+  "source": {
+    "supercell_extraction_summary": "/home/wug/SiGe_mobility/alloy_r2scan/hgh_relax_64/relaxed_dv_summary.json",
+    "documentation": "docs/ALLOY_R2SCAN_SUPERCELL.md sections 6.7-6.9",
+    "r2SCAN_lattice_directory": "/home/wug/SiGe_mobility/alloy_r2scan/bulk_hgh_sym",
+    "functional": "r2SCAN (Libxc) with HGH scalar-relativistic no-NLCC pseudopotentials",
+    "soc": "off"
+  },
+  "epicstar_alloy_parameter_sets": {
+    "published": {
+      "hole_dV_eV": {
+        "c2": 0.125,
+        "c1": -0.0787,
+        "c0": 0.6992
+      },
+      "electron_published_only": true,
+      "reference": "PRB 75, 155201 (2007) Eq. (6); PRL 97, 096606 (2006) Table II"
+    },
+    "r2scan-raw": {
+      "aliases": ["r2scan", "r2scan-relaxed"],
+      "hole_dV_eV": {
+        "c2": -0.01569828,
+        "c1": 0.04229629,
+        "c0": 0.71739845
+      },
+      "hole_fit_max_residual_ev": 3.5e-05,
+      "geometry": "fully relaxed 64-atom supercells (BFGS)",
+      "note": "Recommended r2SCAN hole parameterization; electron V_Delta/V_Delta_g/V_Delta_f remain published PRL 97 Table II values because n-type channels were not re-extracted with r2SCAN."
+    },
+    "r2scan-aligned": {
+      "hole_dV_eV": {
+        "c2": 0.25253308,
+        "c1": -0.15827573,
+        "c0": 0.65218451
+      },
+      "hole_fit_max_residual_ev": 0.0012,
+      "geometry": "fully relaxed 64-atom supercells (BFGS)",
+      "note": "Far-field potential aligned (r > 8.25 Angstrom) fit; carries the documented finite-size/alignment systematic and is retained as a sensitivity parameter set."
+    }
+  },
+  "electron_alloy_published_eV": {
+    "V_Delta": {"c2": 0.1691, "c1": -0.0644, "c0": 0.5418},
+    "V_Delta_g": {"c2": 0.0, "c1": 0.0457, "c0": -0.5267},
+    "V_Delta_f": {"c2": 0.0, "c1": -0.0415, "c0": -0.4641},
+    "reference": "PRL 97, 096606 (2006) Table II"
+  },
+  "r2scan_relaxed_lattice_angstrom": {
+    "fit": {"c2": -0.0843475, "c1": 0.25516595, "c0": 5.3738138},
+    "points": {
+      "0.0": 5.3738061,
+      "0.1": 5.39851,
+      "0.2": 5.42145,
+      "0.3": 5.44278
+    },
+    "primitive_cell_volume_angstrom3": "a0^3/4"
+  },
+  "hole_dV_raw_points_ev": {
+    "0.0": 0.7174102114561265,
+    "0.1": 0.7214358210873115,
+    "0.2": 0.7252650554235629,
+    "0.3": 0.7286627338341987
+  },
+  "hole_dV_aligned_points_ev": {
+    "0.0": 0.6525869558151953,
+    "0.1": 0.6376749414263259,
+    "0.2": 0.6318380185603587,
+    "0.3": 0.6270273275274576
+  }
+}

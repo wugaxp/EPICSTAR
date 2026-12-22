@@ -178,7 +178,7 @@ For Si/SiGe (nonpolar) no `.froh` file is needed. For polar materials,
 | `39.14770475` | primitive unit-cell volume in Ang^3. For M-A/F alloy scattering the per-atom volume is `a0^3/8 = volume/2` (two-atom diamond primitive cell). |
 | (blank) or `prefix.dyn1.froh` | `.froh` filename; leave blank to omit the Frohlich correction |
 | `0.0 14.323856554` | impurity density (m^-3) and averaged dielectric constant; required for `tf-eph` and `imp`. Set `n_imp=0` for charge neutrality. When a `.froh` file is given, `eps_r=0` is accepted as a placeholder and the dielectric constant from `.froh` is used |
-| `0.05` (`-alloy` modes) | Ge mole fraction `x_Ge` in `[0,1]`. Place this line immediately after line 8 for `eph-alloy`, or after line 9 for `tf-eph-alloy`/`imp-alloy`. Requires scalar spin degeneracy `gs=2` (SOC off). |
+| `0.05 [parameter_set]` (`-alloy` modes) | Ge mole fraction `x_Ge` in `[0,1]`, optionally followed by an alloy parameter-set label: `published` (default; PRB 75/PRL 97), `r2scan-raw` (alias `r2scan`, `r2scan-relaxed`; relaxed 64-atom HGH r2SCAN raw N*dE fit), or `r2scan-aligned` (relaxed 64-atom aligned fit). Place this line immediately after line 8 for `eph-alloy`, or after line 9 for `tf-eph-alloy`/`imp-alloy`. Requires scalar spin degeneracy `gs=2` (SOC off). |
 
 If line 5 contains a second number (fixed carrier density), one chemical
 potential is found by bisection and the chemical-potential scan is disabled.
@@ -193,27 +193,35 @@ Murphy-Armando/Fahy first-principles parameterizations for Si1-xGex:
 
 - conduction electrons: Delta-valley intravalley plus g- and f-type
   intervalley scattering from PRL 97, 096606 (2006), Eq. (1) and Table II;
+  the published `V_Delta`, `V_Delta_g`, and `V_Delta_f` coefficients are
+  retained for all labels because those channels have not been re-extracted
+  with r2SCAN;
 - holes: light-/heavy-hole scattering from PRB 75, 155201 (2007), Eq. (6),
-  using the scalar-relativistic (SOC-off) matrix element
-  `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV`.
+  using a selectable scalar-relativistic (SOC-off) `dV_h(x)`:
+  - `published` (default): `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV`;
+  - `r2scan-raw` (`r2scan`/`r2scan-relaxed`): fully relaxed 64-atom
+    HGH-parent r2SCAN raw `N*dE` fit,
+    `dV = -0.01569828*x^2 + 0.04229629*x + 0.71739845 eV`;
+  - `r2scan-aligned`: same relaxed cells after far-field alignment,
+    `dV = 0.25253308*x^2 - 0.15827573*x + 0.65218451 eV`.
+  The r2SCAN labels are documented with their finite-size caveats in
+  [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md).
 
 The alloy rate is added to the SMRTA total scattering rate (rates add:
 `1/tau = sum_i 1/tau_i`, not mobilities) and written to
 `prefix.invtau_alloy.dat` with columns for intravalley, g-type intervalley,
-f-type intervalley, and total rates. The composition factor `x(1-x)` is
-included once. The implementation assumes a two-atom primitive diamond cell
-and cubic degenerate Delta valleys; the electron model is intended for
-Si-rich compositions `x_Ge <= 0.30` and does not include the Delta-L/L
-channels near the Delta-L crossover. The calculations are parameterized
-from the published LDA/GW supercell results, not re-extracted with r2SCAN;
-hole rates use the published no-SOC fit.
-
-The planned r2SCAN supercell re-extraction route for the p-type `dV`
-parameter (relaxation and electronic SCF with `pw.x`) is documented in
-[`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md), including
-preliminary 16-atom x=0 pilot numbers and the remaining convergence checks.
-The published coefficients remain the default until a new fit passes those
-checks.
+f-type intervalley, and total rates; its header records the active parameter
+set and `dV_h` coefficients. The composition factor `x(1-x)` is included
+once. The implementation assumes a two-atom primitive diamond cell and
+cubic degenerate Delta valleys; the electron model is intended for Si-rich
+compositions `x_Ge <= 0.30` and does not include the Delta-L/L channels near
+the Delta-L crossover. The `published` label reproduces the original LDA/GW
+Murphy-Armando/Fahy parameterization. The `r2scan-raw` and `r2scan-aligned`
+labels install the fully relaxed 64-atom HGH-parent r2SCAN hole fit; n-type
+alloy channels remain the published PRL 97 values. See
+[`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md) section
+6.9 for the 64-atom relaxation fit, r2SCAN lattice constants, benchmark
+mobility recalculation, and remaining supercell/far-field caveats.
 
 ### Output files and conventions
 

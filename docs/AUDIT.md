@@ -226,11 +226,13 @@ the `-alloy` suffix on the SMRTA mode name:
 - `crta-alloy` is rejected because CRTA is defined per unit relaxation time.
 
 For `-alloy` modes one additional line specifies the Ge mole fraction `x_Ge`
-in `[0,1]`, placed after line 8 for `eph-alloy` or after line 9 for
-`tf-eph-alloy`/`imp-alloy`. Old inputs without the suffix are unchanged. The
-mode requires scalar spin degeneracy `gs=2` (SOC off). The model uses the
-published Murphy-Armando/Fahy parameterizations, not a new r2SCAN supercell
-extraction:
+in `[0,1]`, optionally followed by an alloy parameter-set label
+(`published`, `r2scan-raw`/`r2scan`/`r2scan-relaxed`, or `r2scan-aligned`),
+placed after line 8 for `eph-alloy` or after line 9 for
+`tf-eph-alloy`/`imp-alloy`. Omitted labels keep `published`. Old inputs
+without the suffix are unchanged. The mode requires scalar spin degeneracy
+`gs=2` (SOC off). The model supports the published Murphy-Armando/Fahy
+parameterizations and the relaxed 64-atom HGH-parent r2SCAN hole fits:
 
 - Conduction electrons (Delta valleys): PRL 97, 096606 (2006), Eq. (1) and
   Table II. With the six equivalent Delta valleys,
@@ -239,11 +241,21 @@ extraction:
   `(V_Delta^2 + V_Delta_g^2 + 4 V_Delta_f^2) * rho_Delta,total / 6` with the
   `2*pi/hbar` prefactor. The code uses the spin-resolved BoltzTraP DOS
   (`transdos` is states/Ry/spin; the existing `gs` conversion is retained).
-- Valence holes: PRB 75, 155201 (2007), Eq. (6), using the
-  scalar-relativistic (SOC-off) fit
-  `dV = 0.1250 x^2 - 0.0787 x + 0.6992 eV` and the full LH+HH DOS from
-  `transdos` per spin. The light- and heavy-hole angular factor is already
-  contained in the `pi/hbar` prefactor of that equation.
+- Valence holes: PRB 75, 155201 (2007), Eq. (6), using a scalar-relativistic
+  (SOC-off) `dV(x)` and the full LH+HH DOS from `transdos` per spin. The
+  light- and heavy-hole angular factor is already contained in the `pi/hbar`
+  prefactor of that equation. Selectable fits:
+  - `published` (default): `dV = 0.1250 x^2 - 0.0787 x + 0.6992 eV`;
+  - `r2scan-raw` (aliases `r2scan`, `r2scan-relaxed`): fully relaxed
+    64-atom HGH-parent r2SCAN raw `N*dE` fit,
+    `dV = -0.01569828 x^2 + 0.04229629 x + 0.71739845 eV`;
+  - `r2scan-aligned`: same relaxed cells after far-field potential
+    alignment, `dV = 0.25253308 x^2 - 0.15827573 x + 0.65218451 eV`.
+  The r2SCAN extraction and its finite-size caveats are in
+  [`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md) sections 6.8-6.9.
+  The n-type `V_Delta`, `V_Delta_g`, and `V_Delta_f` coefficients remain the
+  published PRL 97 values for every label; n-type channels were not
+  re-extracted with r2SCAN.
 - The per-atom volume is `a0^3/8 = volume/2` for the two-atom primitive
   diamond cell. The composition factor `x(1-x)` is applied once. The
   resulting rates are stored in `prefix.invtau_alloy.dat` with columns
@@ -272,19 +284,46 @@ Validation performed:
   SiGe results.
 - The alloy rate output is consistent with the change in total inverse
   lifetime `1/tau(x) - 1/tau(0)` to the printed precision. Invalid cases
-  (missing composition, `x_Ge` outside `[0,1]`, `gs != 2`, and
-  `crta-alloy`) stop with nonzero exit codes and explicit diagnostics.
-  `imp-alloy` was exercised on the fixed-doping benchmark input.
+  (missing composition, `x_Ge` outside `[0,1]`, unknown parameter-set label,
+  `gs != 2`, and `crta-alloy`) stop with nonzero exit codes and explicit
+  diagnostics. `imp-alloy` was exercised on the fixed-doping benchmark input.
+- `published` and omitted-label runs are byte-identical for old inputs. The
+  `r2scan-*` labels were validated on the same benchmark: for each
+  composition the hole rate ratio relative to `published` matches
+  `(dV_label/dV_published)^2` to the printed precision, conduction rates are
+  unchanged (published n-type coefficients), `x_Ge=0` gives zero alloy rates
+  and the non-alloy mobility, and aliases/case-insensitive labels agree.
+  Benchmark-level mobility recalculation with the fixed Si electronic data
+  (not converged SiGe production) gives:
+
+  | x_Ge | electron published/raw/aligned (cm²/Vs) | hole published (cm²/Vs) | hole r2scan-raw (cm²/Vs) | hole r2scan-aligned (cm²/Vs) |
+  |---:|---:|---:|---:|---:|
+  | 0.00 | 1574 | 983.6 | 983.6 | 983.6 |
+  | 0.05 | 1143 | 756.7 | 745.2 | 781.0 |
+  | 0.10 | 921.6 | 636.5 | 619.1 | 669.9 |
+  | 0.15 | 787.7 | 561.7 | 540.5 | 599.4 |
+  | 0.20 | 699.4 | 511.2 | 487.4 | 551.2 |
+  | 0.25 | 638.3 | 475.6 | 450.1 | 516.7 |
+  | 0.30 | 595.0 | 450.1 | 423.4 | 491.5 |
+
+  Electron mobility is identical across labels because `V_Delta`,
+  `V_Delta_g`, and `V_Delta_f` remain published. The full JSON/CSV output is
+  in `/home/wug/SiGe_mobility/epicstar_r2scan_mobility/`; reproduce with
+  `scripts/alloy_r2scan/recalc_epicstar_alloy_mobility.py`. These values use
+  the fixed Si benchmark DOS/`epic.g2` and are parameter-sensitivity checks,
+  not a production SiGe mobility curve.
 
 Known limitations of this alloy model:
 
-- The published parameterizations are LDA/GW supercell fits, not r2SCAN
-  matrix elements; changing the functional does not re-extract `V_Delta`,
-  `V_Delta_g`, `V_Delta_f`, or `dV`. A plan for re-extracting the p-type `dV`
-  with r2SCAN `pw.x` supercells is documented in
-  [`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md); preliminary
-  16-atom x=0 pilot results are recorded there, but the production fit is not
-  yet available and the published coefficients remain the default.
+- The `published` label uses LDA/GW supercell fits for all channels. The
+  `r2scan-raw` and `r2scan-aligned` labels replace only the p-type hole `dV`
+  with the relaxed 64-atom HGH-parent r2SCAN fit; `V_Delta`, `V_Delta_g`,
+  and `V_Delta_f` remain the published PRL 97 values because n-type channels
+  have not been re-extracted with r2SCAN. See
+  [`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md) for the
+  relaxation, 128-atom spot check, and far-field caveats (including the
+  documented finite-size/alignment systematic on `r2scan-aligned` and the
+  still-unrelaxed x=0.2 Ge threshold exception).
 - The electron model is intended for Si-rich, unstrained alloys
   (`x_Ge <= 0.30`) with six degenerate Delta valleys. The Delta-L/L
   channels near the Delta-L crossover, strain-induced valley splitting, and
@@ -366,8 +405,9 @@ informed.
   workflow (PBE DFPT/EPA + r2SCAN NSCF eigenvalues through `--epa-eig`) is
   implemented and documented; it must be reported as mixed-functional. The
   static/relaxation `pw.x` r2SCAN supercell route for re-extracting the p-type
-  alloy `dV` parameter is planned separately and does not require `ph.x`; see
-  [`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md).
+  alloy `dV` parameter completed and is installed as the optional
+  `r2scan-raw`/`r2scan-aligned` labels in `tau.epic.x`; see
+  [`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md) sections 6.8-6.9.
 - **Full SOC production runs require fully relativistic pseudopotentials.**
   Converter SOC/noncollinear handling and `epic.x`/`tau.epic.x` `nspin=4`
   paths are implemented and smoke/coverage-tested; the current Si scalar

@@ -377,9 +377,13 @@ Several things in this input changed or are easy to overlook:
   supplied, `eps_r=0` may be used as a placeholder and the dielectric
   constant from the `.froh` file is used after it is read.
 - For `-alloy` modes add one line containing the Ge mole fraction `x_Ge` in
-  `[0,1]` immediately after line 8 (`eph-alloy`) or after line 9
-  (`tf-eph-alloy`/`imp-alloy`). For example, an intrinsic e-ph plus alloy
-  input is:
+  `[0,1]`, optionally followed by an alloy parameter-set label, immediately
+  after line 8 (`eph-alloy`) or after line 9 (`tf-eph-alloy`/`imp-alloy`).
+  Labels are `published` (default; PRB 75/PRL 97), `r2scan-raw` (aliases
+  `r2scan`, `r2scan-relaxed`; relaxed 64-atom HGH-parent r2SCAN raw `N*dE`
+  fit), or `r2scan-aligned` (relaxed 64-atom far-field aligned fit). For
+  example, an intrinsic e-ph plus alloy input using the relaxed r2SCAN hole
+  parameterization is:
 
   ```text
   Si
@@ -390,7 +394,7 @@ Several things in this input changed or are easy to overlook:
   eph-alloy
   39.14770475
 
-  0.05
+  0.05 r2scan-raw
   ```
 
   Alloy modes require scalar spin degeneracy `gs=2` (SOC off). The model is
@@ -443,16 +447,26 @@ parameterizations of Murphy-Armando, Fahy, and co-workers for Si1-xGex:
   |\delta V|^2\left[\rho_+(E)+\rho_-(E)\right],
   \]
 
-  with the scalar-relativistic (SOC-off) fit
-  `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV`. The LH+HH DOS sum is read
-  directly from `transdos` per spin; the split-off band and additional
-  non-parabolic corrections are not added separately.
+  with a selectable scalar-relativistic (SOC-off) fit:
+  - `published`: `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV` (PRB 75);
+  - `r2scan-raw`/`r2scan`/`r2scan-relaxed`:
+    `dV = -0.01569828*x^2 + 0.04229629*x + 0.71739845 eV` (fully
+    relaxed 64-atom HGH-parent r2SCAN raw `N*dE` fit);
+  - `r2scan-aligned`:
+    `dV = 0.25253308*x^2 - 0.15827573*x + 0.65218451 eV` (same cells after
+    far-field alignment; finite-size/alignment systematic documented in
+    `ALLOY_R2SCAN_SUPERCELL.md`).
+  The LH+HH DOS sum is read directly from `transdos` per spin; the split-off
+  band and additional non-parabolic corrections are not added separately.
+  The n-type `V_Delta`, `V_Delta_g`, and `V_Delta_f` coefficients remain the
+  published PRL 97 Table II values for all labels; they have not been
+  re-extracted with r2SCAN.
 - The composition factor `x(1-x)` is applied once. The elastic rate is
   added to the SMRTA total rate (`1/tau = sum_i 1/tau_i`), not to mobility.
   `prefix.invtau_alloy.dat` records `mu (eV)`, `E (eV)`,
   `P_intra`, `P_inter_g`, `P_inter_f`, and `P_total` in s^-1; for holes
   `P_intra` is the total LH+HH valence rate and the intervalley columns are
-  zero.
+  zero. The header records the active `dV_h(x)` coefficients and provenance.
 - `x_Ge=0` or `x_Ge=1` gives zero alloy rate. The electron model assumes
   cubic degenerate Delta valleys and is intended for Si-rich
   `x_Ge <= 0.30`; the code warns for larger `x_Ge`. Strain-induced valley
@@ -461,9 +475,11 @@ parameterizations of Murphy-Armando, Fahy, and co-workers for Si1-xGex:
 
 #### Re-extracting the p-type `dV` parameter with r2SCAN supercells
 
-The published M-A/F parameters remain the default. A separate planned route
-uses QE `pw.x` r2SCAN supercells to re-extract the p-type matrix element `dV`
-following PRB 75, 155201 (2007), Eq. (4) and Eq. (6):
+The `published` M-A/F parameters remain the default when no label is given.
+QE `pw.x` r2SCAN supercells have now re-extracted the p-type matrix element
+`dV` following PRB 75, 155201 (2007), Eq. (4) and Eq. (6), and the relaxed
+64-atom fit is installed as the optional `r2scan-raw` / `r2scan-aligned`
+labels in `tau.epic.x`:
 
 1. Validate matched scalar-relativistic Si/Ge pseudopotentials and generate
    the VCA host UPF with `virtual_v2.x`; run a 2-atom Si/Ge/VCA check with
@@ -477,15 +493,19 @@ following PRB 75, 155201 (2007), Eq. (4) and Eq. (6):
    trend, then converge cutoff, k grid, relaxation, potential alignment, and
    supercell size (16-atom pilot, 64-atom production, 128-atom spot check).
 5. Fit `dV(x)` on the agreed composition points `x=0.0, 0.1, 0.2, 0.3` and add
-   it only as a separately labelled optional parameter set in `tau.epic.x`
-   after the checks pass.
+   it as separately labelled optional parameter sets in `tau.epic.x`:
+   - `r2scan-raw` (`r2scan`/`r2scan-relaxed`):
+     `dV = -0.01569828*x^2 + 0.04229629*x + 0.71739845 eV`;
+   - `r2scan-aligned`:
+     `dV = 0.25253308*x^2 - 0.15827573*x + 0.65218451 eV`.
 
-The complete planned protocol, current status, equations, workspace layout,
-and acceptance checks are in
-[`docs/ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md). Preliminary
-16-atom x=0 pilot numbers and the remaining convergence checks are recorded
-there; the coefficients in `tau.epic.x` must not be changed before those
-checks are complete.
+The complete protocol, relaxed 64-atom results, equations, workspace layout,
+remaining supercell caveats, and benchmark mobility recalculation are in
+[`docs/ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md) sections
+6.7–6.9. The n-type `V_Delta`, `V_Delta_g`, and `V_Delta_f` coefficients are
+not re-extracted with r2SCAN and remain the published PRL 97 values. The
+benchmark mobility recalculation is a parameter-set regression on fixed Si
+benchmark transport data, not a converged SiGe production mobility.
 
 References:
 
@@ -527,10 +547,11 @@ mixed-functional workflow:
 The resulting Eliashberg functions combine PBE electron-phonon matrix
 elements with r2SCAN band energies. Label the result as a mixed-functional
 result, not as a pure r2SCAN DFPT calculation. A pure r2SCAN phonon
-calculation requires implementing meta-GGA DFPT in QE itself. Static and
-relaxation `pw.x` r2SCAN supercells are supported and are planned for the
-alloy-parameter re-extraction route described in
-[`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md).
+ calculation requires implementing meta-GGA DFPT in QE itself. Static and
+ relaxation `pw.x` r2SCAN supercells are supported; the completed p-type
+ alloy-parameter re-extraction is documented in
+ [`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md) and installed as
+ `r2scan-raw`/`r2scan-aligned` labels in `tau.epic.x`.
 
 ### SOC
 

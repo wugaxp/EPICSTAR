@@ -1,14 +1,14 @@
 # r2SCAN Supercell Re-Extraction of M-A/F Alloy Parameters
 
 **Status (2026-12-22): HGH r2SCAN 16/64-atom extraction and full 64-atom
-defect relaxation completed.** The earlier TPSS-parent 64-atom numbers in
-sections 6.5-6.6 are superseded by the force-consistent HGH-parent results in
-section 6.7; section 6.8 supersedes the constrained-template geometries of
-6.7 with full symmetry-preserving 64-atom BFGS relaxations. The alloy rates
-currently implemented in `tau.epic.x` still use the published
-Murphy-Armando/Fahy parameterizations. Any r2SCAN-derived coefficient must be
-added as a separately labelled parameter set, without silently replacing the
-published default.
+defect relaxation completed; r2SCAN labels installed in `tau.epic.x`.** The
+earlier TPSS-parent 64-atom numbers in sections 6.5-6.6 are superseded by the
+force-consistent HGH-parent results in section 6.7; section 6.8 supersedes
+the constrained-template geometries of 6.7 with full symmetry-preserving
+64-atom BFGS relaxations. Section 6.9 records the integration into
+`tau.epic.x` as optional `r2scan-raw` and `r2scan-aligned` labels. The
+`published` label remains the default when no label is supplied; n-type
+alloy channels remain the published PRL 97 values.
 
 ## 1. Goal and scope
 
@@ -702,10 +702,10 @@ HGH-LDA at Gamma for cost reasons (raw-size convergence confirmed, full
 128-atom r2SCAN k=2 relaxation not run); SOC is off; and the far-field
 potential plateau carries a systematic uncertainty (larger if the unrelaxed
 long-range potential tail is subtracted at r>9.5 A in the 128-atom cell).
-The published `dV_h(x)=0.1250x^2-0.0787x+0.6992 eV` therefore remains the
-default in `tau.epic.x`; the HGH r2SCAN extraction should be installed as a
-separately labelled parameter set only after a full 64-atom relaxation and
-128-atom check.
+The published `dV_h(x)=0.1250x^2-0.0787x+0.6992 eV` remains the default in
+`tau.epic.x` when no label is supplied. After the full 64-atom relaxation and
+128-atom check, the HGH r2SCAN fit is installed as the separately labelled
+`r2scan-raw` / `r2scan-aligned` parameter sets; see section 6.9.
 
 Data and scripts (under `/home/wug/SiGe_mobility/alloy_r2scan/`; scripts
 copied to `scripts/alloy_r2scan/`):
@@ -785,9 +785,9 @@ available.
 
 **Remaining checks.** Full 128-atom r2SCAN k=2 BFGS relaxation has not been
 run; SOC is off; the x=0.20 Ge cell uses the documented 2e-4 Ry/bohr stopping
-threshold; and `tau.epic.x` was not modified, so the published
-Murphy-Armando/Fahy dV(x) remains the default until the parameter-set switch
-is explicitly approved.
+threshold. The relaxed fits are now installed as optional parameter sets in
+`tau.epic.x` (section 6.9); the `published` label remains the default unless
+the user selects an r2SCAN label.
 
 Data and scripts for 6.8 (under `/home/wug/SiGe_mobility/alloy_r2scan/`):
 
@@ -797,6 +797,75 @@ Data and scripts for 6.8 (under `/home/wug/SiGe_mobility/alloy_r2scan/`):
 - `scripts/alloy_r2scan/postprocess_relaxed.py`: pp.x/cube extraction and fit;
 - `scripts/alloy_r2scan/run_relax_cell.sh`: single-cell QE relax driver;
 - `scripts/alloy_r2scan/prep_from_host.sh`: host-save seed preparation.
+
+### 6.9 EPICSTAR integration, r2SCAN lattice constants, and mobility recalculation
+
+`tau.epic.x` now accepts an optional alloy parameter-set token on the alloy
+input line (`x_Ge [label]`):
+
+| Label | Hole `dV_h(x)` (eV) | Notes |
+|---|---|---|
+| `published` (default if omitted) | `0.1250 x^2 - 0.0787 x + 0.6992` | PRB 75, 155201 (2007) |
+| `r2scan-raw` (aliases `r2scan`, `r2scan-relaxed`) | `-0.01569828 x^2 + 0.04229629 x + 0.71739845` | Relaxed 64-atom raw `N*dE` fit; max residual 3.5e-5 eV |
+| `r2scan-aligned` | `0.25253308 x^2 - 0.15827573 x + 0.65218451` | Relaxed 64-atom far-field aligned fit; carries finite-size/alignment systematic |
+
+Both r2SCAN labels replace only the p-type hole `dV_h(x)` coefficient;
+the n-type `V_Delta`, `V_Delta_g`, and `V_Delta_f` remain the published
+PRL 97 Table II values because the n-type channels were not re-extracted
+with r2SCAN. The header of `prefix.invtau_alloy.dat` records the active
+label and coefficients. Labels are case-insensitive; unknown labels stop
+with a nonzero exit code. Old inputs without a label remain byte-identical
+to the `published` runs.
+
+**r2SCAN relaxed lattice constants.** Static HGH-parent r2SCAN E–V scans
+(`bulk_hgh_sym`, k=6x6x6 SCF, 80/320 Ry) give:
+
+| x_Ge | a0 (Angstrom) | primitive cell volume a0^3/4 (Angstrom^3) |
+|---:|---:|---:|
+| 0.00 | 5.37381 | 38.796 |
+| 0.10 | 5.39851 | 39.333 |
+| 0.20 | 5.42145 | 39.837 |
+| 0.30 | 5.44278 | 40.309 |
+
+A quadratic fit `a0(x) = -0.0843475 x^2 + 0.25516595 x + 5.3738138 Angstrom`
+interpolates the 5% composition grid. The machine-readable table
+(`scripts/alloy_r2scan/r2scan_alloy_parameters.json`) gives the points,
+fits, and primitive volumes for future EPICSTAR input generation. For the
+uniform benchmark data below, the fixed Si benchmark volume was retained
+to isolate the parameter change; the r2SCAN volume option is available in
+the recalculation script.
+
+**Benchmark-level mobility recalculation.** Using the fixed shipped Si
+benchmark `transdos`, `sigxx`, and `epic.g2` data (24x24x24 NSCF benchmark,
+T=300 K, `eph-alloy`, evaluated in the nondegenerate plateau at `mu=6.5 eV`)
+the `tau.epic.x` results for x=0.00–0.30 are:
+
+| x_Ge | electron (cm²/Vs), all labels | hole published | hole r2scan-raw | hole r2scan-aligned |
+|---:|---:|---:|---:|---:|
+| 0.00 | 1574 | 983.6 | 983.6 | 983.6 |
+| 0.05 | 1143 | 756.7 | 745.2 | 781.0 |
+| 0.10 | 921.6 | 636.5 | 619.1 | 669.9 |
+| 0.15 | 787.7 | 561.7 | 540.5 | 599.4 |
+| 0.20 | 699.4 | 511.2 | 487.4 | 551.2 |
+| 0.25 | 638.3 | 475.6 | 450.1 | 516.7 |
+| 0.30 | 595.0 | 450.1 | 423.4 | 491.5 |
+
+The electron mobility is unchanged across labels because the n-type alloy
+parameters remain published. The `r2scan-raw` fit increases `dV_h` by about
+2–6% relative to `published` (lower hole mobility by 2–6%), while the
+`r2scan-aligned` fit is lower and gives higher hole mobility; the spread
+between the two r2SCAN labels is the far-field alignment systematic already
+discussed in 6.7–6.8. These calculations use the Si benchmark electronic
+structure/phonon matrix elements and are **parameter-set sensitivity and
+regression checks**, not converged SiGe VCA production mobilities. Full SiGe
+electron/hole production still requires composition-specific VCA r2SCAN
+NSCF eigenvalues (or mixed PBE-DFPT/r2SCAN eigenvalues), corresponding
+`epic.g2`, and converged k/q meshes. Full output and reproduction:
+
+- `/home/wug/SiGe_mobility/epicstar_r2scan_mobility/{published,r2scan-raw,r2scan-aligned}/xNNN/`
+- `mobility_summary.json` and `mobility_summary.csv`
+- `scripts/alloy_r2scan/recalc_epicstar_alloy_mobility.py`
+- `scripts/alloy_r2scan/r2scan_alloy_parameters.json`
 
 ## 7. References
 

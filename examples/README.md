@@ -42,11 +42,14 @@ Gaussian and tetrahedron results on the same k mesh, especially near band
 edges (see `docs/AUDIT.md` and `docs/WORKFLOW.md`).
 
 `examples/Si/boltztrap/tau.alloy.in` demonstrates the optional
-Murphy-Armando/Fahy (`eph-alloy`) transport mode.  Its `x_Ge=0.05` value is a
-syntax/model example on the Si benchmark data, not a converged SiGe VCA
-production result; use the composition-specific VCA structure/volume and
-`x_Ge` for actual Si1-xGex calculations.  The alloy rate table is written to
-`prefix.invtau_alloy.dat` (see `docs/WORKFLOW.md` for the model and limits).
+Murphy-Armando/Fahy (`eph-alloy`) transport mode with the relaxed r2SCAN
+hole parameter set (`0.05 r2scan-raw`).  Omit the second token (or use
+`published`) to reproduce the original PRB 75/PRL 97 parameters.  Its
+`x_Ge=0.05` value is a syntax/model example on the Si benchmark data, not a
+converged SiGe VCA production result; use the composition-specific VCA
+structure/volume and `x_Ge` for actual Si1-xGex calculations.  The alloy rate
+table is written to `prefix.invtau_alloy.dat` (see `docs/WORKFLOW.md` and
+`docs/ALLOY_R2SCAN_SUPERCELL.md` for the model, labels, and limits).
 
 ## Benchmark reference files
 

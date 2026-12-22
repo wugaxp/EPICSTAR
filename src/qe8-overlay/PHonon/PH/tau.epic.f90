@@ -32,10 +32,24 @@
   !                               0 as a placeholder and is taken from the
   !                               .froh file after it is read.
   !   alloy line                : for -alloy modes, add one line containing
-  !                               x_Ge (Ge mole fraction in [0,1]) immediately
-  !                               after line 8 for eph-alloy, or after line 9 for
-  !                               tf-eph-alloy/imp-alloy.  The M-A/F model uses
-  !                               the scalar-relativistic (SOC-off) parameters.
+  !                               x_Ge (Ge mole fraction in [0,1]), optionally
+  !                               followed by an alloy parameter-set label,
+  !                               immediately after line 8 for eph-alloy or
+  !                               after line 9 for tf-eph-alloy/imp-alloy.
+  !                               Labels (case-insensitive):
+  !                                 published       (default; PRB 75/PRL 97)
+  !                                 r2scan-raw      (relaxed 64-atom HGH
+  !                                                  r2SCAN raw N*dE fit;
+  !                                                  aliases: r2scan, r2scan-relaxed)
+  !                                 r2scan-aligned  (relaxed 64-atom HGH
+  !                                                  r2SCAN far-field aligned fit)
+  !                               The r2SCAN labels replace only the p-type hole
+  !                               dV(x) fit.  The n-type V_Delta, V_Delta_g,
+  !                               V_Delta_f coefficients remain the published
+  !                               PRL 97 Table II values because those channels
+  !                               have not been re-extracted with r2SCAN.
+  !                               All labels use scalar-relativistic (SOC-off)
+  !                               parameters.
   !
   ! Units/conventions in this QE8 port:
   !   * BoltzTraP energies are read in Ry and converted to eV; the transport
@@ -130,6 +144,8 @@
     character (len=50)                      :: outfmt
     character (len=50)                      :: epic_type
     character (len=50)                      :: base_type
+    character (len=50)                      :: alloy_param
+    character (len=120)                     :: alloy_label
     character (len=48)                      :: tau_note
     real(dp)                                :: tmp, factor
     real(dp)                                :: gs, temp, temp1, invT, beta, volume
@@ -141,6 +157,7 @@
     real(dp)                                :: enmin, enmax, de_dos
     real(dp)                                :: eps_r, n_imp !, c2pl
     real(dp)                                :: x_ge
+    real(dp)                                :: dV_c2, dV_c1, dV_c0
     real(dp), dimension(:),     allocatable :: en, dos, dos_u, dos_d
     real(dp), dimension(:),     allocatable :: gavg_tmp, wavg, navg, mu, absdec, absdev, dendec, dendev
     real(dp), dimension(:),     allocatable :: n_e, n_h, ntot
@@ -275,6 +292,9 @@
        end if
     end if
 
+    alloy_param = 'published'
+    alloy_label = ''
+    dV_c2 = zero; dV_c1 = zero; dV_c0 = zero
     if (alloy) then
        if (abs(gs-two) > 1.d-8) then
           write(0,*) 'M-A/F alloy scattering requires scalar spin degeneracy gs=2 (SOC off)'
@@ -285,16 +305,30 @@
           write(0,*) 'missing alloy composition line for -alloy mode'
           stop 1
        end if
-       read(dummyc,*,iostat=io) x_ge
+       ! First try x_Ge plus optional parameter-set label; if the label is
+       ! absent, list-directed input returns an end-of-record error and the
+       ! second read obtains x_Ge alone.  Existing inputs remain valid.
+       alloy_param = 'published'
+       read(dummyc,*,iostat=io) x_ge, alloy_param
+       if (io /= 0) then
+          alloy_param = 'published'
+          read(dummyc,*,iostat=io) x_ge
+       end if
        if (io /= 0 .or. x_ge < zero .or. x_ge > one) then
           write(0,*) 'invalid Ge composition x_Ge on alloy line (must be 0..1)'
           stop 1
        end if
+       alloy_param = lower_case(trim(adjustl(alloy_param)))
+       call get_maf_hole_coeffs(alloy_param, dV_c2, dV_c1, dV_c0, alloy_label)
        if (volume <= zero) then
           write(0,*) 'invalid unit-cell volume for alloy scattering'
           stop 1
        end if
        write(6,*) 'Alloy scattering enabled (Murphy-Armando/Fahy), x_Ge = ', x_ge
+       write(6,'(A,A)') 'Alloy parameter set: ', trim(alloy_label)
+       write(6,'(A,3(1x,es14.6))') 'dV_h coefficients (x^2,x,1) [eV]: ', &
+            dV_c2, dV_c1, dV_c0
+       write(6,'(A)') 'n-type V_Delta/V_Delta_g/V_Delta_f: published PRL 97, 096606 (2006)'
        if (x_ge > 0.30_dp) then
           write(0,*) 'Warning: electron M-A/F model uses 6 Delta valleys and is'
           write(0,*) 'intended for Si-rich x_Ge <= 0.30; L-valley alloy channels'
@@ -704,7 +738,7 @@
        end if
        allocate(invtau_alloy(4,nlines))
        call compute_maf_alloy_rates(nlines, en, dos, volume, gs, ev, ec, &
-            loc_min, loc_max, x_ge, invtau_alloy)
+            loc_min, loc_max, x_ge, dV_c2, dV_c1, dV_c0, invtau_alloy)
     end if
 
     if (fixed_n) then
@@ -1267,6 +1301,11 @@
        write(file_unit,'(A)') "#mu is reference; elastic rate is mu-independent in the low-density limit"
        write(file_unit,'(A)') "#P_intra: Delta intravalley (conduction) or total LH+HH valence rate"
        write(file_unit,'(A)') "#P_inter_g, P_inter_f: Delta g/f intervalley channels (zero for holes)"
+       write(file_unit,'(A,A)') "#alloy parameter set: ", trim(alloy_label)
+       write(file_unit,'(A,3(1x,es14.6))') "#dV_h(x) coefficients (x^2,x,1) [eV]: ", &
+            dV_c2, dV_c1, dV_c0
+       write(file_unit,'(A)') "#n-type V_Delta/V_Delta_g/V_Delta_f: published PRL 97, 096606 (2006) Table II"
+       write(file_unit,'(A)') "#  (n-type channels were not re-extracted with r2SCAN)"
        write(file_unit,'("#",2A16,4A16)') "mu (eV)", "E (eV)", &
             "P_intra", "P_inter_g", "P_inter_f", "P_total"
        outfmt = '(" ",2f16.8,4e16.8)'
@@ -1820,6 +1859,63 @@
       B(3,3) = +detinv * (A(1,1)*A(2,2) - A(1,2)*A(2,1))
     end function
 
+    ! lower_case: ASCII lower-case copy for case-insensitive input labels.
+    function lower_case(str) result(out)
+      implicit none
+      character(len=*), intent(in) :: str
+      character(len=len(str)) :: out
+      integer :: i, ic
+      do i = 1, len(str)
+         ic = iachar(str(i:i))
+         if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+            out(i:i) = achar(ic + 32)
+         else
+            out(i:i) = str(i:i)
+         end if
+      end do
+    end function lower_case
+
+    ! get_maf_hole_coeffs: select the scalar-relativistic hole alloy
+    ! parameterization dV_h(x) = c2*x^2 + c1*x + c0 (x = Ge fraction).
+    !
+    ! published:
+    !   PRB 75, 155201 (2007) no-SOC fit.
+    ! r2scan-raw / r2scan-relaxed / r2scan:
+    !   fit to the fully relaxed 64-atom HGH-parent r2SCAN supercell raw
+    !   N*dE values (x = 0.0,0.1,0.2,0.3; max residual 3.5e-5 eV),
+    !   documented in docs/ALLOY_R2SCAN_SUPERCELL.md section 6.8.
+    ! r2scan-aligned:
+    !   fit to the same relaxed cells after far-field potential alignment
+    !   (r > 8.25 Angstrom; max residual 1.2e-3 eV); carries the documented
+    !   finite-size/alignment systematic.
+    subroutine get_maf_hole_coeffs(param, c2, c1, c0, label)
+      implicit none
+      character(len=*), intent(in) :: param
+      real(dp), intent(out) :: c2, c1, c0
+      character(len=*), intent(out) :: label
+      select case (trim(param))
+      case ('published')
+         c2 = 0.1250_dp
+         c1 = -0.0787_dp
+         c0 = 0.6992_dp
+         label = 'published PRB 75, 155201 (2007) scalar-relativistic fit'
+      case ('r2scan', 'r2scan-raw', 'r2scan-relaxed')
+         c2 = -0.01569828_dp
+         c1 = 0.04229629_dp
+         c0 = 0.71739845_dp
+         label = 'r2SCAN HGH-parent relaxed 64-atom raw N*dE fit'
+      case ('r2scan-aligned')
+         c2 = 0.25253308_dp
+         c1 = -0.15827573_dp
+         c0 = 0.65218451_dp
+         label = 'r2SCAN HGH-parent relaxed 64-atom far-field aligned fit'
+      case default
+         write(0,'(2A)') 'unknown alloy parameter set: ', trim(param)
+         write(0,*) 'valid values: published, r2scan-raw (aliases r2scan, r2scan-relaxed), r2scan-aligned'
+         stop 1
+      end select
+    end subroutine get_maf_hole_coeffs
+
     ! compute_maf_alloy_rates: elastic alloy scattering rates from the
     ! Murphy-Armando/Fahy first-principles parameterizations.
     !
@@ -1835,8 +1931,8 @@
     !
     ! Valence (PRB 75, 155201 (2007), Eq. (6)):
     !   Gamma(E) = (pi/hbar) x(1-x) (a0^3/8) |dV|^2 [rho_+(E)+rho_-(E)]
-    ! with the scalar-relativistic (SOC-off) fit
-    !   dV = 0.1250 x^2 - 0.0787 x + 0.6992 eV.
+    ! with the scalar-relativistic (SOC-off) dV_h(x) from
+    ! get_maf_hole_coeffs (published, r2scan-raw, or r2scan-aligned).
     ! The light- and heavy-hole DOS sum is taken directly from transdos
     ! per spin; split-off and non-parabolic corrections beyond the actual
     ! BoltzTraP bands are not added separately.
@@ -1846,10 +1942,11 @@
     ! per-atom volume a0^3/8 is volume/2 for the two-atom primitive diamond
     ! cell.  rates(1:4,i) contains (intra, g, f, total) in s^-1.
     subroutine compute_maf_alloy_rates(nlines, en, dos, volume, gs, ev, ec, &
-         loc_min, loc_max, x_ge, rates)
+         loc_min, loc_max, x_ge, c2_dV, c1_dV, c0_dV, rates)
       implicit none
       integer, intent(in) :: nlines, loc_min, loc_max
       real(dp), intent(in) :: en(*), dos(*), volume, gs, ev, ec, x_ge
+      real(dp), intent(in) :: c2_dV, c1_dV, c0_dV
       real(dp), intent(out) :: rates(:,:)
       integer :: i
       real(dp) :: rho, a0cube8, v_delta, v_delta_g, v_delta_f, dV_p
@@ -1859,7 +1956,7 @@
       v_delta   = 0.1691_dp*x_ge*x_ge - 0.0644_dp*x_ge + 0.5418_dp
       v_delta_g = 0.0457_dp*x_ge - 0.5267_dp
       v_delta_f = -0.0415_dp*x_ge - 0.4641_dp
-      dV_p      = 0.1250_dp*x_ge*x_ge - 0.0787_dp*x_ge + 0.6992_dp
+      dV_p      = c2_dV*x_ge*x_ge + c1_dV*x_ge + c0_dV
       pref_el   = tpi/hbar * x_ge*(one-x_ge) * a0cube8
       pref_h    = pi/hbar * x_ge*(one-x_ge) * a0cube8
       rates = zero
