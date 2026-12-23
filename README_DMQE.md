@@ -247,7 +247,9 @@ the condensed sequence is:
   production recalculation is in section 6.14 and the all-composition
   self-consistent FR-LDA SOC rate correction transferred to it is in
   section 6.15; the q=11^3/nk=11^3 symmetry-preserving endpoint convergence
-  check (totals converged to ~1-2%) is in section 6.16.  Direct r2SCAN+SOC
+  check (totals converged to ~1-2%) is in section 6.16, and the completed
+  q=8^3/nk=8^3 all-composition FR-LDA SOC correction is in section 6.17.
+  Direct r2SCAN+SOC
   still needs a noncollinear meta-GGA implementation and matched NLCC/d
   fully-relativistic pseudopotentials.
  - Alloy scattering uses selectable M-A/F parameter sets. `published`

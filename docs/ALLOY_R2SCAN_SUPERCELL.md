@@ -1152,6 +1152,38 @@ isolates the grid-density residual rather than an offset-matched pair.
 Outputs: `/home/wug/SiGe_mobility/vca_r2scan_q11nk11_unshifted/`
 (`RESULTS.md`, `q11_convergence_summary.json`).
 
+### 6.17 q=8^3/nk=8^3 FR-LDA SOC correction at all compositions (2026-12-24)
+
+To remove the q-grid error in the SOC transfer, the matched FR-ONCV z4
+SOC-off/on calculations were repeated for all seven compositions on the
+symmetry-preserving unshifted q=8^3/nk=8^3 response grid (`k1=k2=k3=0`,
+29 q stars), using the existing 24^3 full FR external eigenvalues (coverage
+of the q8 grid checked) and the q4 FR BoltzTraP lpfac=2 transport files.
+The FR SOC-on/off rate ratios were applied to the q=8^3/nk=8^3 r2SCAN
+scalar production baseline:
+
+| x_Ge | FR h e-ph off | FR h e-ph on | r_eph | FR alloy off | FR alloy on | r_alloy | q8 scalar h total | q8 SOC h total |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.00 | 1194.0 | 1241.0 | 1.0394 | - | - | - | 975.0 | 1013.4 |
+| 0.05 | 1141.0 | 1266.0 | 1.1096 | 677.0 | 589.7 | 0.8710 | 356.3 | 336.8 |
+| 0.10 | 1095.0 | 1290.0 | 1.1781 | 364.9 | 336.7 | 0.9227 | 239.8 | 234.4 |
+| 0.15 | 1052.0 | 1321.0 | 1.2557 | 259.0 | 252.2 | 0.9741 | 192.8 | 197.0 |
+| 0.20 | 1011.0 | 1363.0 | 1.3482 | 205.8 | 212.3 | 1.0316 | 167.0 | 179.9 |
+| 0.25 | 977.3 | 1403.0 | 1.4356 | 174.6 | 189.0 | 1.0831 | 152.1 | 171.7 |
+| 0.30 | 942.5 | 1445.0 | 1.5332 | 154.3 | 175.3 | 1.1357 | 142.9 | 169.1 |
+
+The q8 FR correction factors reproduce the q4 FR correction to within
+2% in the alloy region (x=0.05-0.30); pure Si changes by about 4% because
+the small SOC on/off difference is grid-sensitive, and remains far above
+experiment (~450 cm2/Vs).  All seven compositions, both SOC-off and
+SOC-on, completed with 29 DFPT q stars and 29 EPA q calculations.  The
+SOC-on x=0 case required `diagonalization='cg'` after the initial
+Davidson run failed at q_5; the failed log is retained as
+`ph.elph.david_fail.out`.  This remains an FR-LDA SOC transfer to the
+r2SCAN/LDA baseline, not a direct noncollinear r2SCAN+SOC production run.
+Outputs: `/home/wug/SiGe_mobility/soc_selfconsistent_q8/` (`RESULTS.md`,
+`summary/q8_soc_corrected.csv/json`).
+
 ## 7. References
 
 - S. Joyce, F. Murphy-Armando, and S. Fahy, "First-principles calculation of
