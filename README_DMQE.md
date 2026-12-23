@@ -244,9 +244,12 @@ the condensed sequence is:
   per unit relaxation time (the file headers say so). Full spinor SOC
   alloy + e-ph endpoint tests (x=0 and x=0.30, FR-LDA) are documented in
   `docs/ALLOY_R2SCAN_SUPERCELL.md` section 6.12; the scalar q=8^3/nk=8^3
-  production recalculation is in section 6.14, while final SOC production
-  still needs matched NLCC/d fully-relativistic pseudos and a noncollinear
-  r2SCAN path.
+  production recalculation is in section 6.14 and the all-composition
+  self-consistent FR-LDA SOC rate correction transferred to it is in
+  section 6.15; the q=11^3/nk=11^3 symmetry-preserving endpoint convergence
+  check (totals converged to ~1-2%) is in section 6.16.  Direct r2SCAN+SOC
+  still needs a noncollinear meta-GGA implementation and matched NLCC/d
+  fully-relativistic pseudopotentials.
  - Alloy scattering uses selectable M-A/F parameter sets. `published`
   (default) uses PRL 97, 096606 (2006) electron coefficients and PRB 75,
   155201 (2007) scalar-relativistic no-SOC hole `dV`; `published-soc` uses

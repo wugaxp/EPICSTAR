@@ -1092,6 +1092,66 @@ mobility rises by 7-14%. At x=0 the pure-Si hole e-ph mobility falls from
 `mobility_summary.csv/json`). The scalar HGH-parent and noncollinear-r2SCAN
 caveats of sections 6.9 and 6.12 remain.
 
+### 6.15 Self-consistent all-composition FR-LDA SOC correction
+
+Matched fully-relativistic FR-ONCV PZ/LDA spinor-on and scalar-off VCA
+calculations were run for all seven compositions using `virtual_v2.x` FR
+VCA pseudopotentials, Vegard lattice constants and atomic masses, q=4^3,
+nk=4^3, 24^3 NSCF and BoltzTraP lpfac=2.  SOC-off uses `gs=2` scalar DOS
+plus PRB 75 `published` dV; SOC-on uses `gs=1` spinor DOS (converted to
+per-spin DOS in `tau.epic.f90`) plus `published-soc` dV.  Per-composition
+SOC-on/off rate ratios were transferred to the q=8^3/nk=8^3 scalar
+`published` e-ph and alloy-only rates:
+
+| x_Ge | scalar h e-ph | scalar alloy-only | scalar total published | scalar total aligned | SOC h e-ph | SOC alloy-only | SOC self-consistent total | FR e-ph ratio | FR alloy ratio |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.00 | 975.0 | — | 975.0 | 975.0 | 970.6 | — | 970.6 | 0.9955 | — |
+| 0.05 | 974.6 | 561.6 | 356.3 | 389.7 | 1036.5 | 499.6 | 337.1 | 1.0635 | 0.8896 |
+| 0.10 | 927.2 | 323.5 | 239.8 | 268.7 | 1046.7 | 303.1 | 235.0 | 1.1289 | 0.9370 |
+| 0.15 | 924.4 | 243.6 | 192.8 | 219.2 | 1117.0 | 240.3 | 197.8 | 1.2083 | 0.9865 |
+| 0.20 | 920.2 | 204.0 | 167.0 | 191.8 | 1203.8 | 212.6 | 180.7 | 1.3081 | 1.0418 |
+| 0.25 | 916.5 | 182.4 | 152.1 | 175.8 | 1290.2 | 199.4 | 172.7 | 1.4077 | 1.0934 |
+| 0.30 | 914.6 | 169.4 | 142.9 | 165.8 | 1601.3 | 193.5 | 172.6 | 1.7508 | 1.1426 |
+
+This is a hybrid-functional SOC transfer: the SOC rate correction is
+spinor-consistent FR-LDA at q=4^3/nk=4^3, while the baseline transport is
+r2SCAN/LDA q=8^3/nk=8^3.  The scalar `r2scan-aligned` dV fit has no
+SOC-refitted electrostatic parameterization and is retained only as the
+scalar reference.  Full data are in
+`/home/wug/SiGe_mobility/soc_selfconsistent_all/` (`RESULTS.md`,
+`soc_corrected_mobility.csv/json`).
+
+### 6.16 q=11^3/nk=11^3 symmetry-preserving endpoint check (2026-12-23)
+
+The shifted-k q=11^3/nk=11^3 test was too expensive because the
+half-shifted response grid breaks most fractional-translation symmetry
+(5566 k points per generic q star).  The convergence check was therefore
+run on the unshifted grids (`nq1=nq2=nq3=11`, `nk1=nk2=nk3=11`,
+`k1=k2=k3=0`), preserving the full 48-operation cubic point group (1452 k
+points per generic q star), with a matching full 22^3 r2SCAN external
+eigenvalue file (10900 symmetry-expanded points) in EPIC and the production
+24^3 BoltzTraP lpfac=5 transport data.  Endpoint 300 K results (cm2/Vs):
+
+| x_Ge | quantity | q4nk4 | q8nk8 shifted | q11nk11 unshifted | q8 -> q11 |
+|---:|---|---:|---:|---:|---:|
+| 0.00 | e e-ph | 1720.0 | 1775.0 | 1805.0 | +1.69% |
+| 0.00 | h e-ph | 1314.0 | 975.0 | 987.7 | +1.30% |
+| 0.30 | e e-ph | 1204.0 | 1418.0 | 1447.0 | +2.04% |
+| 0.30 | e total aligned | 528.2 | 566.7 | 571.7 | +0.88% |
+| 0.30 | h e-ph | 1025.0 | 914.6 | 973.0 | +6.39% |
+| 0.30 | h aligned total | 168.1 | 165.8 | 167.8 | +1.21% |
+| 0.30 | h raw total | 130.8 | 129.4 | 130.7 | +1.00% |
+| 0.30 | h published total | 144.7 | 142.9 | 144.4 | +1.05% |
+| 0.30 | h published-soc-dV total | 114.2 | 113.2 | 114.1 | +0.80% |
+
+Thus the q=8/nk=8 production total mobilities are converged to roughly
+1-2% against q=11/nk=11; the x=0.30 e-ph-only hole component retains a
++6.4% residual but is alloy-dominated in the total.  The comparison mixes
+the shifted q=8 grid (production) with an unshifted q=11 grid and therefore
+isolates the grid-density residual rather than an offset-matched pair.
+Outputs: `/home/wug/SiGe_mobility/vca_r2scan_q11nk11_unshifted/`
+(`RESULTS.md`, `q11_convergence_summary.json`).
+
 ## 7. References
 
 - S. Joyce, F. Murphy-Armando, and S. Fahy, "First-principles calculation of
