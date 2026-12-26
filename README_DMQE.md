@@ -203,21 +203,44 @@ the condensed sequence is:
   prints `GPU acceleration is ACTIVE` and runs DFPT/EPA device kernels on
   visible GPUs. For multi-GPU runs, map one MPI rank per GPU consistently
   with `CUDA_VISIBLE_DEVICES` and your MPI binding options.
-- `epic.f90` includes OpenACC offload regions for the Gaussian table and
-  `el_ph_abs` matrix table when compiled with `-acc`. The dominant scattering
-  reduction runs on the host and is OpenMP-parallel: Gaussian mode over the
-  energy grid (bitwise independent of thread count), tetrahedron mode over
-  tetrahedra with thread-local buffers and a final reduction (last digits can
-  vary with `OMP_NUM_THREADS`). Run it as one process with
-  `OMP_NUM_THREADS` set to the free cores, e.g. 44 on this machine. On the
-  small Si smoke grid the OpenACC table build gives no speedup (setup/copy
-  overhead). Tetrahedron mode can require substantial per-thread memory for
-  `sum_q` at large `ne`/`ndemax`; see [`docs/AUDIT.md`](docs/AUDIT.md).
-- `tau.epic.x` and `frohlich.x` are lightweight serial post-processing
-  programs and are not MPI/GPU parallelized. See
-  [`docs/AUDIT.md`](docs/AUDIT.md) for the measured and algorithmic
-  bottlenecks (`epic.x` scattering loops, external k matching, and `tau`
-  memory layout) and optimization recommendations.
+- `epic.f90` keeps OpenACC regions for the electronic Gaussian table and
+  `el_ph_abs` table builds when compiled with `-acc`. The dominant Gaussian
+  scattering reduction now runs with a memory-bounded k/jj-blocked kernel:
+  `EPIC_MAX_MEM_MB` (default 1024 MB, workspace estimate for the chunk table,
+  accumulated pair matrices, and per-thread BLAS weights; `EPIC_VERBOSE=1`
+  logs the chosen chunk sizes) bounds the host workspace. The
+  `(isub,jsub,ik)` contraction uses BLAS `zgemv` (`EPIC_USE_BLAS=1`, default)
+  or the direct sparse fallback (`EPIC_USE_BLAS=0`). OpenMP parallelizes the
+  independent energy rows/pairs; on the small Si smoke grid the OpenACC
+  table build gives no speedup because of setup/copy overhead, while the
+  host BLAS/OpenMP path is the measured production path.
+- `epic.x` also supports MPI over the irreducible q blocks when built with
+  the normal dm-qe MPI (`-D__MPI`) tree. Rank 0 reads the namelist/input
+  lines from standard input and broadcasts them; each rank processes its
+  assigned q blocks (non-owners skip the large payload records) and
+  `gavg`, `gavg_lr`, `v1`, and `F` are summed with `MPI_ALLREDUCE` before
+  rank 0 writes the output files. Launch it with
+  `mpirun -np N epic.x < epic.in` (same working directory on all ranks).
+  MPI and OpenMP can be combined: set `OMP_NUM_THREADS` per rank and
+  `OPENBLAS_NUM_THREADS=1` or `MKL_NUM_THREADS=1` to avoid nested BLAS
+  oversubscription. MPI reduction or BLAS summation order can change the
+  last printed digits relative to a serial direct run; the direct fallback
+  (`EPIC_USE_BLAS=0 OMP_NUM_THREADS=1`) remains the bitwise reference.
+- Tetrahedron mode keeps its full-grid `el_ph_abs` table because tetrahedra
+  address arbitrary vertices; it is OpenMP-parallel over tetrahedra and
+  needs substantial per-thread `sum_q` memory at large `ne`/`ndemax` (see
+  [`docs/AUDIT.md`](docs/AUDIT.md)).
+- `frohlich.x` now parallelizes the angular-sample diagonalizations and the
+  Frohlich vertex/Simpson-weight pass with OpenMP (`OMP_NUM_THREADS`); the
+  eigenvector-matching pass remains serial because it carries the previous
+  direction. It remains a single-process tool (do not launch it under MPI).
+- `tau.epic.x` parallelizes its independent chemical-potential loops
+  (Fermi/Bose, carrier/screening densities, inverse scattering rates,
+  Frohlich/impurity contributions, tau, transport distribution, and
+  conductivity moments) with OpenMP. File I/O and the final small matrix
+  operations remain serial; it is not MPI/GPU parallelized. See
+  [`docs/AUDIT.md`](docs/AUDIT.md) for synthetic validation/performance
+  measurements and remaining I/O and memory-layout bottlenecks.
 
 ## Validation and limitations
 

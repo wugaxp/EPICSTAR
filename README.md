@@ -151,6 +151,16 @@ OpenMP-parallel over tetrahedra with thread-local buffers; its last digits
 can depend on `OMP_NUM_THREADS` and its memory scales with the number of
 threads.
 
+Gaussian mode uses a memory-bounded k/jj-blocked reduction with BLAS
+`zgemv` contraction (`EPIC_MAX_MEM_MB`, `EPIC_USE_BLAS`, `EPIC_VERBOSE`) and
+OpenMP over independent energy rows/pairs. In the dm-qe MPI build the
+irreducible q blocks are distributed over MPI ranks with an input broadcast
+and `MPI_ALLREDUCE` of the accumulated tables; run `mpirun -np N epic.x <
+epic.in` (rank 0 writes the outputs). See [`docs/WORKFLOW.md`](docs/WORKFLOW.md)
+and [`docs/AUDIT.md`](docs/AUDIT.md) for the environment variables, hybrid
+OpenMP/MPI guidance, and measurements. `frohlich.x` and `tau.epic.x` use
+OpenMP on their independent loops; both remain single-process tools.
+
 #### `frohlich.x`
 
 The input namelist is largely identical to QE's `dynmat.x`; the added options

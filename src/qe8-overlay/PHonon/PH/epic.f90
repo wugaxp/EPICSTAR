@@ -43,11 +43,25 @@
 !     calculation.  The legacy "average phonon frequency" record in the
 !     .epic.g2/.epic.invq2 headers is written in cm^-1 as the q-point
 !     average of sqrt(w2) per branch.
-!   * OpenACC directives (compiled by dm-qe with -acc) offload the two
-!     independent table builds: the electronic Gaussian table and the
-!     el_ph_abs(ipert,jpert,jsub,isub,ik) table.  The dominant scattering
-!     sum stays on the host because it calls symdyn_munu_new for each
-!     energy pair.
+!   * OpenACC directives (compiled by dm-qe with -acc) offload the
+!     electronic Gaussian table and the el_ph_abs table build.  The
+!     dominant scattering sum stays on the host because it calls
+!     symdyn_munu_new for each energy pair.
+!   * Gaussian mode uses a memory-bounded k/jj-blocked reduction.  The
+!     temporary el_ph_abs chunk, accumulated pair matrices, and per-thread
+!     zgemv weight vectors are sized from EPIC_MAX_MEM_MB (default 1024 MB,
+!     workspace estimate); set EPIC_VERBOSE=1 to log the chosen chunk
+!     sizes.  The (isub,jsub,ik) complex-weight contraction uses BLAS
+!     zgemv unless EPIC_USE_BLAS=0 selects the direct sparse fallback.
+!   * Compiling with MPI (dm-qe's standard -D__MPI build) distributes the
+!     irreducible q blocks round-robin across MPI ranks; rank 0 reads and
+!     broadcasts the standard-input control values, non-owners skip the
+!     large q payload records, and gavg/gavg_lr/v1/F are summed with
+!     MPI_ALLREDUCE before rank 0 writes the output files.  All ranks must
+!     be launched with the same working directory and input file.
+!   * OpenMP threads and MPI ranks may be combined; set
+!     OPENBLAS_NUM_THREADS=1 (or MKL_NUM_THREADS=1) when using host BLAS
+!     from inside the OpenMP loop to avoid oversubscription.
 !   * Optional input line 8 selects the electronic k-space double-delta
 !     integration method: 'gaussian' (default; backward compatible with
 !     7-line inputs) or 'tetrahedron' (linear tetrahedron method on the
@@ -202,12 +216,34 @@ contains
 
 end module epic_tetra_mod
 
+module epic_blas_mod
+  use kinds, only : dp
+  implicit none
+  interface
+    subroutine zgemv(trans, m, n, alpha, a, lda, x, incx, beta, y, incy)
+      import :: dp
+      character(len=1), intent(in) :: trans
+      integer, intent(in) :: m, n, lda, incx, incy
+      complex(dp), intent(in) :: alpha, beta
+      complex(dp), intent(in) :: a(*), x(*)
+      complex(dp), intent(inout) :: y(*)
+    end subroutine zgemv
+  end interface
+end module epic_blas_mod
+
 program epic
   use kinds, only : dp
   use constants, only : ry_to_cmm1, rytoev, degspin, eps8, eps12, tpi, bohr_radius_angs
   use symm_base, only : t_rev_sym => t_rev
   use epic_tetra_mod, only : tetra_double_delta_weights, energy_grid_range
+  use epic_blas_mod, only : zgemv
+#ifdef _OPENMP
+  use omp_lib, only : omp_get_max_threads
+#endif
   USE ktetra, only : tetra_type, tetra, ntetra, nntetra, wlsm, opt_tetra_init
+#ifdef __MPI
+  use mpi
+#endif
   implicit none
 
   integer, parameter :: nwin = 2
@@ -239,7 +275,12 @@ program epic
   integer :: ios, nk_ext, nbnd_ext, ik_ext
   character(len=256) :: fni, prefix, job, fmt, eigfile
   character(len=32) :: s1, s2, s3, s4, s5
+  character(len=64) :: env_buf
   real(dp) :: dx
+  integer :: epic_max_mem_mb, epic_use_blas_int, epic_threads
+  integer :: env_status, env_ios
+  logical :: epic_use_blas, epic_verbose
+  integer :: mpi_rank, mpi_size, mpi_ierr, nreduce
 
   real(dp), allocatable :: gavg(:,:,:,:)
   real(dp), allocatable :: gavg_lr(:,:,:,:)
@@ -273,13 +314,73 @@ program epic
   complex(dp), allocatable :: el_ph_abs(:,:,:,:,:)
   complex(dp), allocatable :: el_ph_sum(:,:)
 
-  write(6, '("Reading standard input")')
-  read(5, '(a)') fni
-  read(5, '(a)') prefix
-  read(5, '(a)') job
-  read(5, *) ev, dev, nev, bvmin, bvmax
-  read(5, *) ec, dec, nec, bcmin, bcmax
-  read(5, *) gtmp1, gtmp2
+#ifdef __MPI
+  call MPI_INIT(mpi_ierr)
+  call MPI_COMM_RANK(MPI_COMM_WORLD, mpi_rank, mpi_ierr)
+  call MPI_COMM_SIZE(MPI_COMM_WORLD, mpi_size, mpi_ierr)
+#else
+  mpi_rank = 0
+  mpi_size = 1
+#endif
+  epic_max_mem_mb = 1024
+  epic_use_blas = .true.
+  epic_verbose = .false.
+  call get_environment_variable('EPIC_MAX_MEM_MB', env_buf, status=env_status)
+  if (env_status == 0) then
+    read(env_buf, *, iostat=env_ios) epic_use_blas_int
+    if (env_ios == 0 .and. epic_use_blas_int > 0) epic_max_mem_mb = epic_use_blas_int
+  end if
+  call get_environment_variable('EPIC_USE_BLAS', env_buf, status=env_status)
+  if (env_status == 0) then
+    read(env_buf, *, iostat=env_ios) epic_use_blas_int
+    if (env_ios == 0) epic_use_blas = (epic_use_blas_int /= 0)
+  end if
+  call get_environment_variable('EPIC_VERBOSE', env_buf, status=env_status)
+  if (env_status == 0) then
+    read(env_buf, *, iostat=env_ios) epic_use_blas_int
+    if (env_ios == 0) epic_verbose = (epic_use_blas_int /= 0)
+  end if
+#ifdef _OPENMP
+  epic_threads = max(1, omp_get_max_threads())
+#else
+  epic_threads = 1
+#endif
+  eigfile = ' '
+  integ_method = 'gaussian'
+  if (mpi_rank == 0) then
+    write(6, '("Reading standard input")')
+    read(5, '(a)') fni
+    read(5, '(a)') prefix
+    read(5, '(a)') job
+    read(5, *) ev, dev, nev, bvmin, bvmax
+    read(5, *) ec, dec, nec, bcmin, bcmax
+    read(5, *) gtmp1, gtmp2
+    read(5, '(a)', iostat=ios) eigfile
+    read(5, '(a)', iostat=ios) integ_method
+    if (ios /= 0) integ_method = 'gaussian'
+  end if
+#ifdef __MPI
+  if (mpi_size > 1) then
+    call MPI_BCAST(fni, len(fni), MPI_CHARACTER, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(prefix, len(prefix), MPI_CHARACTER, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(job, len(job), MPI_CHARACTER, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(ev, 1, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(dev, 1, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(nev, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(bvmin, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(bvmax, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(ec, 1, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(dec, 1, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(nec, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(bcmin, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(bcmax, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(gtmp1, 1, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(gtmp2, 1, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(eigfile, len(eigfile), MPI_CHARACTER, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(integ_method, len(integ_method), MPI_CHARACTER, 0, &
+        MPI_COMM_WORLD, mpi_ierr)
+  end if
+#endif
   if (nev <= 0 .or. nec <= 0 .or. dev == 0.d0 .or. dec == 0.d0) then
     write(0, '("invalid energy-grid parameters for valence/conduction windows")')
     stop 1
@@ -288,15 +389,10 @@ program epic
     write(0, '("electron and phonon Gaussian widths must be positive")')
     stop 1
   endif
-  eigfile = ' '
-  read(5, '(a)', iostat=ios) eigfile
-  use_ext_eig = (ios == 0 .and. len_trim(eigfile) > 0)
+  use_ext_eig = (len_trim(eigfile) > 0)
   ! Optional line 8 selects the electronic k-space double-delta integration
   ! method.  Older seven-line inputs (including blank line 7) default to the
   ! Gaussian broadening.
-  integ_method = 'gaussian'
-  read(5, '(a)', iostat=ios) integ_method
-  if (ios /= 0) integ_method = 'gaussian'
   integ_method = adjustl(integ_method)
   do ii = 1, len_trim(integ_method)
     if (integ_method(ii:ii) >= 'A' .and. integ_method(ii:ii) <= 'Z') then
@@ -315,7 +411,9 @@ program epic
     write(0, '("unsupported integration method: ", a)') trim(integ_method)
     stop 1
   end select
-  write(6, '("    integration method: ", a)') trim(integ_method)
+  if (mpi_rank == 0) then
+    write(6, '("    integration method: ", a)') trim(integ_method)
+  end if
   ! job type, other terms are reserved for testing
   if (trim(job) .eq. 'epic') then
     ijob = 5
@@ -359,10 +457,12 @@ program epic
   allocate(lgamma_iq(nqs))
 
   open(uni, file = fni, form = 'unformatted', status = 'old')
-  write(6, '("Reading file ", a)') trim(fni)
+  if (mpi_rank == 0) write(6, '("Reading file ", a)') trim(fni)
   read(uni) s1, s2, s3
-  write(6, '("    title: ", a, ", date: ", a, ", time: ", a)') &
-      trim(s1), trim(s2), trim(s3)
+  if (mpi_rank == 0) then
+    write(6, '("    title: ", a, ", date: ", a, ", time: ", a)') &
+        trim(s1), trim(s2), trim(s3)
+  end if
   read(uni) ii, nat, ii, ii, ii, ii, ii, &
       ii, nspin, nbnd, nmodes, nqs
   write(s1, '(i8)') nqs
@@ -373,17 +473,21 @@ program epic
     write(0,'("wrong nmodes in input")')
     stop 1
   endif
-  write(6, '("    nqs = ", a, " nbnd = ", a, " nspin = ", a, &
-      " nmodes = ", a)') trim(adjustl(s1)), trim(adjustl(s2)), &
-      trim(adjustl(s3)), trim(adjustl(s4))
+  if (mpi_rank == 0) then
+    write(6, '("    nqs = ", a, " nbnd = ", a, " nspin = ", a, &
+        " nmodes = ", a)') trim(adjustl(s1)), trim(adjustl(s2)), &
+        trim(adjustl(s3)), trim(adjustl(s4))
+  end if
   if (use_ext_eig) then
     call read_external_eig(trim(eigfile), xk_ext, et_ext, nk_ext, nbnd_ext)
     if (nbnd_ext < nbnd) then
       write(0, '("external eigenvalue file has fewer bands than epa.k")')
       stop 1
     endif
-    write(6, '("    external eigenvalues: ", a, " nk = ", i8, " nbnd = ", i8)') &
-        trim(eigfile), nk_ext, nbnd_ext
+    if (mpi_rank == 0) then
+      write(6, '("    external eigenvalues: ", a, " nk = ", i8, " nbnd = ", i8)') &
+          trim(eigfile), nk_ext, nbnd_ext
+    end if
   endif
 
   if (nspin .eq. 1) then
@@ -411,7 +515,7 @@ program epic
     nde(ii)= int(dEmax * rytoev / abs(de(ii))) + 1
   end do
   ndemax = maxval(abs(nde))
-  write(6, '("    ndemax = ",i8)') ndemax
+  if (mpi_rank == 0) write(6, '("    ndemax = ",i8)') ndemax
   allocate( gavg(nmodes, 2*ndemax-1, nemax, nwin))
   allocate(   v1(nmodes, 2*ndemax-1, nemax, nwin))
   allocate(gavg_lr(nmodes,2*ndemax-1, nemax, nwin))
@@ -471,11 +575,22 @@ program epic
     invq2 = tpiba*tpiba*(xq(1)*xq(1)+xq(2)*xq(2)+xq(3)*xq(3))
     if (invq2 > eps8) invq2 = bohr_radius_angs*bohr_radius_angs / invq2
     read(uni) nsymq, irotmq, ii, ii, nkstot, nksqtot
-    write(s1, '(i8)') iq
-    write(s2, '(i8)') nkstot
-    write(s3, '(i8)') nksqtot
-    write(6, '("    iq = ", a, " nkstot = ", a, " nksqtot = ", a)') &
-        trim(adjustl(s1)), trim(adjustl(s2)), trim(adjustl(s3))
+    ! Distribute the q blocks over MPI ranks.  All ranks stay synchronized
+    ! on the unformatted stream; non-owners advance past the remaining 31
+    ! records of the q block without reading/allocating its large payload.
+    if (mod(iq - 1, mpi_size) /= mpi_rank) then
+      do ii = 1, 31
+        read(uni)
+      end do
+      cycle
+    end if
+    if (mpi_rank == 0) then
+      write(s1, '(i8)') iq
+      write(s2, '(i8)') nkstot
+      write(s3, '(i8)') nksqtot
+      write(6, '("    iq = ", a, " nkstot = ", a, " nksqtot = ", a)') &
+          trim(adjustl(s1)), trim(adjustl(s2)), trim(adjustl(s3))
+    end if
     allocate(xk(3,nkstot))
     allocate(wk(nkstot))
     allocate(et(nbnd, nkstot))
@@ -574,7 +689,9 @@ program epic
       if (allocated(wlsm)) deallocate(wlsm)
       call opt_tetra_init(nsymq, s, time_reversal .and. minus_q, t_rev, &
            at, bg, nkstot, k1, k2, k3, nk1, nk2, nk3, nkstot, xk, kunit)
-      write(6, '("    tetrahedron mode: ntetra = ", i8, " (linear)")') ntetra
+      if (mpi_rank == 0) then
+        write(6, '("    tetrahedron mode: ntetra = ", i8, " (linear)")') ntetra
+      end if
       allocate(pair_of_full(nkstot))
       pair_of_full = 0
       do ik = 1, nksqtot
@@ -644,103 +761,37 @@ program epic
             F(kk,ii) = F(kk,ii) + gauss_ep(ll,kk,1,1,1)*wq(iq)
           end do
         end do
-        ! prepare look-up table for elph matrix
-        allocate(el_ph_abs(nmodes, nmodes, nsubbnd(ii), nsubbnd(ii), nksqtot))
-        !$acc data copyin(el_ph_mat) copyout(el_ph_abs)
-        !$acc parallel loop collapse(3) present(el_ph_mat,el_ph_abs) private(ibnd,jbnd)
-        do jpert = 1, nmodes
-          do ipert = 1, nmodes
-            do ik = 1, nksqtot
-              !$acc loop seq
-              do isub = 1, nsubbnd(ii)
-                ibnd = isub + bpair(1,ii) - 1
+        ! Gaussian mode uses a memory-bounded, BLAS-based helper; the
+        ! tetrahedron path keeps the full k table because tetrahedra
+        ! address arbitrary vertices.  Both paths are OpenMP-safe.
+        if (use_tetra) then
+          allocate(el_ph_abs(nmodes, nmodes, nsubbnd(ii), nsubbnd(ii), nksqtot))
+          !$acc data copyin(el_ph_mat) copyout(el_ph_abs)
+          !$acc parallel loop collapse(3) present(el_ph_mat,el_ph_abs) private(ibnd,jbnd)
+          do jpert = 1, nmodes
+            do ipert = 1, nmodes
+              do ik = 1, nksqtot
                 !$acc loop seq
-                do jsub = 1, nsubbnd(ii)
-                  jbnd = jsub + bpair(1,ii) - 1
-                  el_ph_abs(ipert, jpert, jsub, isub, ik) =  &
-                        conjg(el_ph_mat(jbnd, ibnd, ik, ipert)) &
-                      * el_ph_mat(jbnd, ibnd, ik, jpert)
+                do isub = 1, nsubbnd(ii)
+                  ibnd = isub + bpair(1,ii) - 1
+                  !$acc loop seq
+                  do jsub = 1, nsubbnd(ii)
+                    jbnd = jsub + bpair(1,ii) - 1
+                    el_ph_abs(ipert, jpert, jsub, isub, ik) =  &
+                          conjg(el_ph_mat(jbnd, ibnd, ik, ipert)) &
+                        * el_ph_mat(jbnd, ibnd, ik, jpert)
+                  enddo
                 enddo
               enddo
             enddo
           enddo
-        enddo
-        !$acc end data
-        if (use_tetra) then
-          ! Linear tetrahedron integration of the electronic double delta
-          ! on the uniform k mesh.  The phonon-frequency q-sum still uses
-          ! gauss_ep above.
+          !$acc end data
           call tetra_scatter_window(ii, iq, el_ph_abs)
+          deallocate(el_ph_abs)
         else
-        ! Dominant cost: O(ne * (2*ndemax-1) * nksqtot * nsub^2 * nmodes^2).
-        ! Each jj writes only its own v1/gavg/gavg_lr slice and the summation
-        ! order inside one jj is unchanged, so the OpenMP result is
-        ! bitwise identical to the serial one.
-        !$omp parallel do schedule(dynamic,1) default(shared) &
-        !$omp private(jj, kk, ik, ikk, ikq, isub, jsub, ipert, jpert, ll, mu, vu, &
-        !$omp         weight, weight1, weight2, wmnkq, vtmp1, el_ph_lr, el_ph_sum, &
-        !$omp         factor, gbuf)
-        do jj = 1, ne(ii)
-          do kk = max(ndemax+1-jj,1), min(2*ndemax-1,nemax+ndemax)
-            el_ph_sum = (0.0d0, 0.0d0)
-            el_ph_lr  = 0.d0
-            vtmp1 = 0.0d0
-            do ik = 1, nksqtot
-              ikk = ikks(ik)
-              ikq = ikqs(ik)
-              weight = weight0 * wk(ikk)
-              do isub = 1, nsubbnd(ii)
-                if (gauss_ee(isub,ikk,jj) > 0.d0) then
-                  weight1 = weight * gauss_ee(isub,ikk,jj)
-                  weight2 = weight * gauss_ee(isub,ikk,kk+jj-ndemax)
-                  ! long-range term
-                  if (gauss_ee(isub,ikq,kk+jj-ndemax) > 0.d0) then
-                     el_ph_lr = el_ph_lr + (weight1 * gauss_ee(isub,ikq,kk+jj-ndemax) + weight2 * gauss_ee(isub,ikq,jj))
-                  end if
-                  ! all
-                  do jsub = 1, nsubbnd(ii)
-                    ! absorption
-                    if (gauss_ee(jsub,ikq,kk+jj-ndemax) > 0.d0) then
-                      wmnkq = (weight1 * gauss_ee(jsub,ikq,kk+jj-ndemax) + weight2 * gauss_ee(jsub,ikq,jj))
-                      vtmp1 = vtmp1 + wmnkq
-                      do jpert = 1, nmodes
-                        do ipert = 1, nmodes
-                          el_ph_sum(ipert, jpert) = el_ph_sum(ipert, jpert) &
-                              + el_ph_abs(ipert, jpert, jsub, isub, ik) * wmnkq
-                        enddo
-                      enddo
-                    endif
-                  enddo
-                endif
-              enddo
-            enddo
-            ! If no (k,q,band) pair contributes, el_ph_sum is exactly zero;
-            ! skip the symmetry transform and the zero mode contraction.
-            if (vtmp1 > 0.d0) then
-              call symdyn_munu_new(el_ph_sum, u, xq, s, invs, rtau, irt, at, &
-                  bg, nsymq, nat, irotmq, minus_q)
-            endif
-            do ll = 1, nmodes
-              if (invw2(ll) .gt. 0.d0) then
-                factor = 0.5d0  * invw2(ll)
-                v1(ll, kk, jj, ii) = v1(ll, kk, jj, ii) + vtmp1
-                gbuf = 0.0d0
-                do mu = 1, nmodes
-                  do vu = 1, nmodes
-                    gbuf = gbuf + dble(conjg(dyn(mu, ll)) * &
-                        el_ph_sum(mu, vu) * dyn(vu, ll))
-                  enddo
-                enddo
-                gavg(ll, kk, jj, ii) = gavg(ll, kk, jj, ii) + gbuf * factor * gauss_ep(ll,kk,1,1,1)
-                gavg_lr(ll, kk, jj, ii) = gavg_lr(ll, kk, jj, ii) + el_ph_lr * invq2 * gauss_ep(ll,kk,1,1,1) * invw(ll)
-              end if
-            enddo
-          enddo ! ndemax
-        enddo ! ne(ii)
-        !$omp end parallel do
+          call gaussian_scatter_window(ii, iq)
         end if
         if (allocated(gauss_ee)) deallocate(gauss_ee)
-        deallocate(el_ph_abs)
       enddo ! nwin
     endif
 
@@ -755,6 +806,29 @@ program epic
     if (allocated(pair_of_full)) deallocate(pair_of_full)
   enddo
   close(uni, status = 'keep')
+
+#ifdef __MPI
+  if (mpi_size > 1) then
+    ! Each MPI rank accumulated the q blocks assigned to it; sum the four
+    ! output arrays on every rank (only rank 0 writes the files below).
+    nreduce = size(gavg)
+    call MPI_ALLREDUCE(MPI_IN_PLACE, gavg, nreduce, MPI_DOUBLE_PRECISION, &
+        MPI_SUM, MPI_COMM_WORLD, mpi_ierr)
+    nreduce = size(gavg_lr)
+    call MPI_ALLREDUCE(MPI_IN_PLACE, gavg_lr, nreduce, MPI_DOUBLE_PRECISION, &
+        MPI_SUM, MPI_COMM_WORLD, mpi_ierr)
+    nreduce = size(v1)
+    call MPI_ALLREDUCE(MPI_IN_PLACE, v1, nreduce, MPI_DOUBLE_PRECISION, &
+        MPI_SUM, MPI_COMM_WORLD, mpi_ierr)
+    nreduce = size(F)
+    call MPI_ALLREDUCE(MPI_IN_PLACE, F, nreduce, MPI_DOUBLE_PRECISION, &
+        MPI_SUM, MPI_COMM_WORLD, mpi_ierr)
+    if (mpi_ierr /= MPI_SUCCESS) then
+      write(0, '("MPI_ALLREDUCE failed with code ",i0)') mpi_ierr
+      stop 1
+    end if
+  end if
+#endif
 
   if (ijob .eq. 5) then
     do ii = 1, nwin
@@ -771,6 +845,7 @@ program epic
     enddo
   endif
 
+  if (mpi_rank == 0) then
   open(uno, file = trim(prefix)//'.epic.g2', form = 'formatted', status = 'replace')
   write(6, '("Writing file ", a)') trim(prefix)
   if (ijob .eq. 5) then
@@ -816,6 +891,7 @@ program epic
     close(uno2, status = 'keep')
   endif
   close(uno, status = 'keep')
+  endif ! mpi_rank == 0
 
   deallocate(x_q)
   deallocate(wq)
@@ -830,7 +906,253 @@ program epic
   if (allocated(tetra)) deallocate(tetra)
   if (allocated(wlsm)) deallocate(wlsm)
 
+#ifdef __MPI
+  call MPI_FINALIZE(mpi_ierr)
+#endif
+
 contains
+
+  ! gaussian_scatter_window: accumulate the Gaussian-broadened generalized
+  ! Eliashberg functions for one q point and one valence/conduction window.
+  ! The el_ph_abs table is stored in k chunks selected from EPIC_MAX_MEM_MB
+  ! (default 1024 MB, workspace estimate including the OpenMP weight vectors).
+  ! For each (E,E') pair the k/subband contraction is one zgemv unless
+  ! EPIC_USE_BLAS=0, in which case the direct sparse update is retained.
+  subroutine gaussian_scatter_window(ii_win, iq_win)
+    integer, intent(in) :: ii_win, iq_win
+
+    integer :: ne_win, nsub, nom, mmat, ncols_per_k, ncols_k
+    integer :: nkchunk, nk0, nk1, nkc, nk_first, nk_last
+    integer :: nb_jj, nb_cur, jj0, jj_local, jj_glob, jj_end
+    integer :: kk, kk_lo, kk_hi, ikc, ik, ikk, ikq, isub, jsub
+    integer :: ipert, jpert, ll, mu, vu, ibnd, jbnd
+    integer :: budget_bytes, usable_bytes, bytes_per_k, bytes_per_jj
+    integer :: nthreads_est
+    real(dp) :: weight0_l, weight, weight1, weight2, wmnkq
+    real(dp) :: vtmp1_l, el_ph_lr_l, factor_l, gbuf_l
+    real(dp) :: budget_r, usable_r, bpk_r, bpj_r
+    complex(dp) :: c_one, c_zero
+    complex(dp), allocatable :: el_ph_abs_chunk(:,:,:,:,:)
+    complex(dp), allocatable :: sum_blk(:,:,:,:)
+    complex(dp), allocatable :: wcol(:)
+    complex(dp), allocatable :: el_ph_sum_t(:,:)
+    real(dp), allocatable :: vtmp1_blk(:,:), lr_blk(:,:)
+
+    ne_win = ne(ii_win)
+    nsub = nsubbnd(ii_win)
+    nom = 2 * ndemax - 1
+    mmat = nmodes * nmodes
+    ncols_per_k = nsub * nsub
+    nthreads_est = max(1, epic_threads)
+    c_one = cmplx(1.0_dp, 0.0_dp, dp)
+    c_zero = cmplx(0.0_dp, 0.0_dp, dp)
+
+    budget_r = dble(max(1, epic_max_mem_mb)) * 1024.0_dp * 1024.0_dp
+    ! Reserve 20% for host bookkeeping and other arrays (gauss_ee etc. are
+    ! reported but not dynamically chunked here).
+    usable_r = 0.8_dp * budget_r
+    bpk_r = dble(mmat + merge(nthreads_est, 0, epic_use_blas)) &
+          * dble(ncols_per_k) * 16.0_dp
+    bpj_r = (dble(mmat) * dble(nom) * 16.0_dp) + dble(nom) * 16.0_dp
+    if (bpk_r <= 0.0_dp) bpk_r = 1.0_dp
+    if (bpj_r <= 0.0_dp) bpj_r = 1.0_dp
+
+    if (usable_r <= bpj_r + bpk_r) then
+      nkchunk = 1
+    else
+      nkchunk = max(1, int((usable_r - bpj_r) / bpk_r))
+      nkchunk = min(nkchunk, nksqtot)
+    end if
+    if (usable_r > dble(nkchunk) * bpk_r) then
+      nb_jj = max(1, int((usable_r - dble(nkchunk) * bpk_r) / bpj_r))
+    else
+      nb_jj = 1
+    end if
+    nb_jj = min(max(1, nb_jj), max(1, ne_win))
+    budget_bytes = int(min(budget_r, dble(huge(1))), kind=4)
+    usable_bytes = int(min(usable_r, dble(huge(1))), kind=4)
+    bytes_per_k = int(min(dble(nkchunk) * bpk_r, dble(huge(1))), kind=4)
+    bytes_per_jj = int(min(dble(nb_jj) * bpj_r, dble(huge(1))), kind=4)
+    if (mpi_rank == 0 .and. epic_verbose) then
+      write(6, '("    gaussian workspace: budget=",i0," MB, kchunk=",i0,' // &
+               '"/",i0,", jjblock=",i0,"/",i0,", blas=",l1)') &
+          epic_max_mem_mb, nkchunk, nksqtot, nb_jj, ne_win, epic_use_blas
+    end if
+
+    allocate(el_ph_abs_chunk(nmodes, nmodes, nsub, nsub, nkchunk))
+    allocate(sum_blk(nmodes, nmodes, nb_jj, nom))
+    allocate(vtmp1_blk(nb_jj, nom))
+    allocate(lr_blk(nb_jj, nom))
+
+    weight0_l = wq(iq_win) * wspin
+
+    do jj0 = 1, ne_win, nb_jj
+      jj_end = min(jj0 + nb_jj - 1, ne_win)
+      nb_cur = jj_end - jj0 + 1
+      sum_blk = (0.0_dp, 0.0_dp)
+      vtmp1_blk = 0.0_dp
+      lr_blk = 0.0_dp
+
+      do nk0 = 1, nksqtot, nkchunk
+        nk1 = min(nk0 + nkchunk - 1, nksqtot)
+        nkc = nk1 - nk0 + 1
+        ncols_k = ncols_per_k * nkc
+
+        ! Build el_ph_abs for this contiguous k chunk only.
+        !$acc data copyin(el_ph_mat,bpair) copyout(el_ph_abs_chunk)
+        !$acc parallel loop collapse(3) present(el_ph_mat,el_ph_abs_chunk,bpair) &
+        !$acc   private(ibnd,jbnd,ik)
+        do jpert = 1, nmodes
+          do ipert = 1, nmodes
+            do ikc = 1, nkc
+              ik = nk0 + ikc - 1
+              !$acc loop seq
+              do isub = 1, nsub
+                ibnd = isub + bpair(1, ii_win) - 1
+                !$acc loop seq
+                do jsub = 1, nsub
+                  jbnd = jsub + bpair(1, ii_win) - 1
+                  el_ph_abs_chunk(ipert, jpert, jsub, isub, ikc) = &
+                        conjg(el_ph_mat(jbnd, ibnd, ik, ipert)) &
+                      * el_ph_mat(jbnd, ibnd, ik, jpert)
+                end do
+              end do
+            end do
+          end do
+        end do
+        !$acc end data
+
+        ! Accumulate all (jj,kk) pairs for this k chunk.  Different jj rows
+        ! are disjoint, so each thread writes only its own sum_blk/vtmp1/lr
+        ! slices.  The k-chunk accumulation order is sequential, preserving
+        ! the reference summation order across chunks.
+        !$omp parallel default(shared) &
+        !$omp private(jj_local, jj_glob, kk, kk_lo, kk_hi, ikc, ik, ikk, ikq, &
+        !$omp         isub, jsub, ipert, jpert, weight, weight1, weight2, &
+        !$omp         wmnkq, vtmp1_l, el_ph_lr_l, wcol)
+        if (epic_use_blas) allocate(wcol(ncols_k))
+        !$omp do schedule(dynamic,1)
+        do jj_local = 1, nb_cur
+          jj_glob = jj0 + jj_local - 1
+          kk_lo = max(ndemax + 1 - jj_glob, 1)
+          kk_hi = min(2 * ndemax - 1, nemax + ndemax)
+          do kk = kk_lo, kk_hi
+            if (epic_use_blas) wcol = c_zero
+            vtmp1_l = 0.0_dp
+            el_ph_lr_l = 0.0_dp
+            do ikc = 1, nkc
+              ik = nk0 + ikc - 1
+              ikk = ikks(ik)
+              ikq = ikqs(ik)
+              weight = weight0_l * wk(ikk)
+              do isub = 1, nsub
+                if (gauss_ee(isub, ikk, jj_glob) > 0.0_dp) then
+                  weight1 = weight * gauss_ee(isub, ikk, jj_glob)
+                  weight2 = weight * gauss_ee(isub, ikk, kk + jj_glob - ndemax)
+                  if (gauss_ee(isub, ikq, kk + jj_glob - ndemax) > 0.0_dp) then
+                    el_ph_lr_l = el_ph_lr_l + weight1 * &
+                        gauss_ee(isub, ikq, kk + jj_glob - ndemax) + &
+                        weight2 * gauss_ee(isub, ikq, jj_glob)
+                  end if
+                  do jsub = 1, nsub
+                    if (gauss_ee(jsub, ikq, kk + jj_glob - ndemax) > 0.0_dp) then
+                      wmnkq = weight1 * &
+                          gauss_ee(jsub, ikq, kk + jj_glob - ndemax) + &
+                          weight2 * gauss_ee(jsub, ikq, jj_glob)
+                      vtmp1_l = vtmp1_l + wmnkq
+                      if (epic_use_blas) then
+                        ! Column order of the 5-D table is (jsub,isub,ikc).
+                        wcol((ikc - 1) * ncols_per_k + &
+                             (isub - 1) * nsub + jsub) = &
+                            cmplx(wmnkq, 0.0_dp, dp)
+                      else
+                        do jpert = 1, nmodes
+                          do ipert = 1, nmodes
+                            sum_blk(ipert, jpert, jj_local, kk) = &
+                              sum_blk(ipert, jpert, jj_local, kk) + &
+                              el_ph_abs_chunk(ipert, jpert, jsub, isub, ikc) * wmnkq
+                          end do
+                        end do
+                      end if
+                    end if
+                  end do
+                end if
+              end do
+            end do
+            vtmp1_blk(jj_local, kk) = vtmp1_blk(jj_local, kk) + vtmp1_l
+            lr_blk(jj_local, kk) = lr_blk(jj_local, kk) + el_ph_lr_l
+            if (epic_use_blas .and. vtmp1_l > 0.0_dp) then
+              call zgemv('N', mmat, ncols_k, c_one, &
+                  el_ph_abs_chunk(1, 1, 1, 1, 1), mmat, wcol, 1, &
+                  c_one, sum_blk(1, 1, jj_local, kk), 1)
+            end if
+          end do
+        end do
+        !$omp end do
+        if (allocated(wcol)) deallocate(wcol)
+        !$omp end parallel
+      end do ! k chunks
+
+      ! Symmetrize and contract each pair once after all k chunks have been
+      ! accumulated, parallelized over the independent (jj,kk) pairs.
+      !$omp parallel default(shared) &
+      !$omp private(jj_local, jj_glob, kk, kk_lo, kk_hi, ll, mu, vu, &
+      !$omp         vtmp1_l, el_ph_lr_l, factor_l, gbuf_l, el_ph_sum_t)
+      allocate(el_ph_sum_t(nmodes, nmodes))
+      !$omp do schedule(dynamic,1)
+      do jj_local = 1, nb_cur
+        jj_glob = jj0 + jj_local - 1
+        kk_lo = max(ndemax + 1 - jj_glob, 1)
+        kk_hi = min(2 * ndemax - 1, nemax + ndemax)
+        do kk = kk_lo, kk_hi
+          vtmp1_l = vtmp1_blk(jj_local, kk)
+          el_ph_lr_l = lr_blk(jj_local, kk)
+          if (vtmp1_l > 0.0_dp) then
+            el_ph_sum_t = sum_blk(:, :, jj_local, kk)
+            call symdyn_munu_new(el_ph_sum_t, u, xq, s, invs, rtau, irt, at, &
+                bg, nsymq, nat, irotmq, minus_q)
+          else
+            el_ph_sum_t = c_zero
+          end if
+          do ll = 1, nmodes
+            if (invw2(ll) > 0.0_dp) then
+              factor_l = 0.5_dp * invw2(ll)
+              v1(ll, kk, jj_glob, ii_win) = &
+                  v1(ll, kk, jj_glob, ii_win) + vtmp1_l
+              if (vtmp1_l > 0.0_dp) then
+                gbuf_l = 0.0_dp
+                do mu = 1, nmodes
+                  do vu = 1, nmodes
+                    gbuf_l = gbuf_l + dble(conjg(dyn(mu, ll)) * &
+                        el_ph_sum_t(mu, vu) * dyn(vu, ll))
+                  end do
+                end do
+                gavg(ll, kk, jj_glob, ii_win) = &
+                    gavg(ll, kk, jj_glob, ii_win) + &
+                    gbuf_l * factor_l * gauss_ep(ll, kk, 1, 1, 1)
+              end if
+              gavg_lr(ll, kk, jj_glob, ii_win) = &
+                  gavg_lr(ll, kk, jj_glob, ii_win) + &
+                  el_ph_lr_l * invq2 * gauss_ep(ll, kk, 1, 1, 1) * invw(ll)
+            end if
+          end do
+        end do
+      end do
+      !$omp end do
+      deallocate(el_ph_sum_t)
+      !$omp end parallel
+    end do ! jj blocks
+
+    deallocate(el_ph_abs_chunk)
+    deallocate(sum_blk)
+    deallocate(vtmp1_blk)
+    deallocate(lr_blk)
+    ! Keep host/device memory bounded between q/window calls.
+    if (mpi_rank == 0 .and. epic_verbose) then
+      write(6, '("    gaussian workspace released: ",i0," B (budget ",i0," B)")') &
+          bytes_per_k + bytes_per_jj, budget_bytes
+    end if
+  end subroutine gaussian_scatter_window
 
   ! read_external_eig: read an optional dense-NSCF eigenvalue override.
   ! Format: header "nk nb", then nk records "kx ky kz e1 ... enb"; k is in

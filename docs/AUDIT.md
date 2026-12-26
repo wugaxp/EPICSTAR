@@ -375,53 +375,102 @@ References:
   carrier-phonon scattering in n-type Si1-xGex alloys," *Phys. Rev. B*
   **78**, 035202 (2008), <https://doi.org/10.1103/PhysRevB.78.035202>.
 
-## 3. Remaining performance bottlenecks and recommendations
+## 3. Performance implementation (phase 1/2), measurements, and remaining bottlenecks
 
-These are measured or directly evident from the current implementation; they
-are documented so production grid choices and future optimization are
-informed.
+### 3.1 Implemented in this revision
 
-1. **`epic.x` dominant scattering reduction (highest priority).** The host
-   Gaussian scattering reduction is OpenMP-parallel over energy rows and the
-   new tetrahedron reduction is OpenMP-parallel over tetrahedra with
-   thread-local buffers.  Further speedups would come from the practical
-   Gaussian cutoff
-   loops over `(nwin, nemax, 2*ndemax-1, nksqtot, nsubbnd^2, nmodes^2)` and
-   call `symdyn_munu_new` per energy pair still run on the CPU. Scaling is
-   roughly `O(Nq * NE * Nomega * Nk_irr * Nbnd^2 * Nph^2)`. A practical
-   Gaussian cutoff (instead of the current 10-sigma/`>0` selection), sparse
-   lists of nonzero Gaussian weights, and batching the mode contractions
-   (the jsub/isub/ik sum is a real-weight x complex-table product that maps
-   onto one GEMM per energy row) are the remaining speedups.  Round 2 made
-   the energy-row loop OpenMP-parallel (bitwise identical results).
-2. **OpenACC table transfers and allocation churn.** `el_ph_abs` is allocated
-   and copied per q/window; `el_ph_mat` is copied in full even when only a
-   subband slice is needed. For large grids (`nbands ~ 20`, `nksqtot ~ 1331`,
-   `nmodes=6`) the matrix can be hundreds of MB and repeated transfers can
-   dominate or exceed the 8 GiB GPU memory. Reuse device buffers, copy only
-   subband slices, and avoid host/device transfers inside the q loop.
-3. **`epic.x` I/O and external k matching.** The code reads `epa.k` twice
-   (the first pass skips 14+29 records per q to find `dEmax`, including large
-   matrix records), and the external-eigenvalue lookup is a linear scan
-   `O(nqs*nkstot*nk_ext)` per q. The symmetry-expanded `.epa.eig` can be the
-   full 11^3/22^3 grid; a hash/sorted table keyed by wrapped crystal
-   coordinates and seeking/streaming the input would remove this overhead.
+- **`epic.x` Gaussian reduction (memory-bounded BLAS/OpenMP kernel).**
+  `gaussian_scatter_window` now builds `el_ph_abs` in k-point chunks and
+  accumulates independent energy-pair `(jj,kk)` blocks instead of keeping
+  the full 5-D table plus all pair sums at once. The tuple
+  `(nkchunk, nb_jj)` is chosen from `EPIC_MAX_MEM_MB` (default `1024`,
+  workspace estimate including per-thread weight vectors; `EPIC_VERBOSE=1`
+  logs the choices). The `(isub,jsub,ik)` contraction is one `zgemv` per
+  active pair (`EPIC_USE_BLAS=1`, default); `EPIC_USE_BLAS=0` retains the
+  direct sparse update as the bitwise reference. Independent rows/pairs are
+  OpenMP-parallel. Each `(jj,kk)` still calls `symdyn_munu_new` once after
+  all k chunks, preserving the original summation order across chunks; only
+  the BLAS inner summation order can differ at roundoff level.
+- **`epic.x` MPI q distribution.** With the normal dm-qe `-D__MPI` build
+  (`use mpi`), rank 0 reads the input controls from stdin and broadcasts
+  them; irreducible q blocks are assigned round-robin. Non-owner ranks skip
+  the 31 remaining payload records of an unassigned q block, and
+  `gavg`, `gavg_lr`, `v1`, and `F` are combined with `MPI_ALLREDUCE` before
+  rank 0 writes `prefix.epic.*`. Single-process runs and the existing
+  OpenACC table regions remain supported. MPI and OpenMP can be combined;
+  set `OPENBLAS_NUM_THREADS=1`/`MKL_NUM_THREADS=1` to avoid nested BLAS
+  oversubscription.
+- **`frohlich.x`.** The angular-sample diagonalization pass and the
+  mode-vertex/Simpson-weight pass are OpenMP-parallel; the eigenvector
+  similarity-matching pass remains serial because it carries the previous
+  direction's mode ordering. It is still a single-process tool (do not
+  launch it under MPI, as all ranks would write `.froh`).
+- **`tau.epic.x`.** Independent chemical-potential loops (Fermi/Bose,
+  carrier and screening densities, inverse scattering rates,
+  Frohlich/impurity contributions, `tau`, transport distribution, and
+  conductivity moments) are OpenMP-parallel over `m`. File reading/output
+  and the small 2x2/3x3 matrix operations remain serial.
+
+### 3.2 Synthetic validation and timing
+
+The following measurements use a standalone gfortran/OpenMP/OpenBLAS harness
+with minimal QE stubs and a generated unformatted `epa.k`; they validate
+the implementation and show scaling trends, not a production dm-qe
+benchmark. All outputs were compared to the pre-change baseline (formatted
+`.epic.g2`, `.epic.invq2`, `.epic.F` files were byte-identical in these
+runs; BLAS/MPI roundoff should still be checked on production grids).
+
+| Case | Runtime | Notes |
+|---|---:|---|
+| 1 q, nk=128, nbnd=8, ne=100, 6 modes: original serial | 3.39 s | direct contraction |
+| same, new direct, 1 thread | 3.29 s | sparse fallback |
+| same, new BLAS, 1 thread | 1.90 s | `EPIC_USE_BLAS=1` |
+| same, new BLAS, 4 OpenMP threads | 0.96 s | 3.5x vs original |
+| 4 q, nk=128, nbnd=8, ne=80, 6 modes: serial direct | 7.42 s | 1 rank, direct |
+| same, serial BLAS | 3.74 s | 1 rank |
+| same, MPI 2 ranks BLAS | 2.77 s | q round-robin + reduction |
+| same, MPI 4 ranks BLAS | 1.85 s | 4 q blocks |
+| same, OpenMP 4 threads serial island | 1.47 s | 4 threads, BLAS |
+| chunking check: nk=512, nq=1, ne=20: 1024 MB budget | 0.36 s | full chunk |
+| same: `EPIC_MAX_MEM_MB=2` | 0.48 s | `kchunk=140/512`, `jjblock=1/20`, outputs identical |
+| `tau.epic.x` Si benchmark, nmu=200, 4 threads | 0.59 s | I/O-dominated, outputs identical |
+| `tau.epic.x` Si benchmark, nmu=800, 4 threads | 1.32 s | vs 1.50 s serial; outputs identical |
+| `frohlich.x` stub, nmesh=51, 4 threads | n/a | output identical to baseline and 1-thread |
+
+For `frohlich.x`, the real QE `dyndiag` cost depends on the dm-qe build and
+system size; run the target GaAs/polar case with `OMP_NUM_THREADS=1` and
+`OMP_NUM_THREADS=<cores>` after building the overlay to measure speedup.
+
+### 3.3 Remaining bottlenecks and recommendations
+
+1. **OpenACC table transfers and GPU contraction.** The Gaussian chunk
+   builder still copies the full `el_ph_mat` into device memory per chunk,
+   and the dominant contraction is host `zgemv`; for GPU production, copy
+   only the needed band/k slice, reuse device buffers, or add a device BLAS
+   path. The tetrahedron branch still allocates the full `el_ph_abs` table
+   because tetrahedra address arbitrary vertices.
+2. **`epic.x` I/O and external eigenvalue matching.** The two-pass read of
+   `epa.k` and the linear external `.epa.eig` lookup
+   `O(nqs*nkstot*nk_ext)` remain. A hash/sorted table keyed by wrapped
+   crystal coordinates and streaming/seeking the input would remove this
+   overhead for large grids. MPI work is statically round-robin over q
+   blocks; q-dependent cost imbalance or `nqs < nranks` can limit scaling.
+3. **Per-pair symmetry transform and Gaussian tables.** `symdyn_munu_new`
+   still runs on the host once per `(jj,kk)` pair, and `gauss_ee` is not
+   chunked/compressed into sparse lists; a practical Gaussian cutoff and
+   batched symmetry contraction are the next algorithmic opportunities.
 4. **`tau.epic.x` memory/work.** The full `tdf(3,3,nlines,nmu)` array is
-   materialized and then read again; the integrand can be accumulated
-   directly into `sigma/sigS/bigK`. `gavg_lr_v/c` duplicate the entire
-   `gavg` tables only to subtract them once. All `nmu`-sized tensors are held
-   simultaneously even though each mu sample is independent; streaming one
-   mu at a time would reduce memory and improve cache reuse. List-directed
-   reads of large `epic.g2`/`epic.invq2` tables are also a setup cost.
-5. **`tau.epic.x` memory per chemical potential.** `nu` is already the
-   contiguous index of `gavg` and `invtau`.  The real cost is that ~19
-   nlines-sized arrays are kept for every mu point (peak 81/267/1013 MB at
-   nmu = 50/200/800; runtime < 1 s).  Looping mu outermost with per-mu
-   scratch, and computing the mu-independent Bose part once, would remove
-   the nmu growth.  Irrelevant for fixed-doping runs (nmu = 1).
-6. **Serial post-processing.** `tau.epic.x` and `frohlich.x` are serial and
-   do not use MPI; `frohlich.x` should not be launched with multiple ranks
-   because all ranks would write the same `.froh` file.
+   materialized and read again; the integrand can be accumulated directly
+   into `sigma/sigS/bigK`. `gavg_lr_v/c` duplicate the `gavg` tables only to
+   subtract them once. All `nmu`-sized tensors are held simultaneously even
+   though each mu sample is independent; streaming one mu at a time would
+   reduce memory and improve cache reuse. List-directed reads of large
+   `epic.g2`/`epic.invq2` files are also a setup cost; OpenMP only
+   parallelizes the per-mu compute, not file I/O.
+5. **`frohlich.x` matching and memory.** The serial similarity-matching pass
+   (and its tiny `nmesh` matrices) remains the critical path for large
+   `nmesh`; the precompute buffers `z_s`/`w2_s`/`inveps_s` scale as
+   `O(nmesh^2*(3*nat)^2)`. It is intentionally single-process.
 
 ## 4. Remaining limitations and risks
 

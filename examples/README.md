@@ -23,16 +23,27 @@ export SCRIPT_BIN=/path/to/EPICSTAR/examples/script
 export MPIRUN=mpirun       # or the NVIDIA MPI launcher on this machine
 export NP=2
 export OMP_NUM_THREADS=1   # pw.x/ph.x ranks
-export EPIC_THREADS=44     # OpenMP threads for epic.x (default: nproc)
+export EPIC_THREADS=44     # OpenMP threads for epic.x/tau.epic/frohlich
+export OPENBLAS_NUM_THREADS=1  # avoid oversubscription with EPIC_THREADS
+# Optional epic.x tuning:
+# export EPIC_MAX_MEM_MB=1024  # workspace budget for Gaussian blocking
+# export EPIC_USE_BLAS=1      # 0 = direct sparse reference fallback
+# export EPIC_VERBOSE=1       # print chosen kchunk/jjblock workspace sizes
 ./examples/Si/test.sh
 ```
 
-Set `CUDA_VISIBLE_DEVICES` (and any MPIIO/GPU binding variables required by
-your launcher) before running when the QE binaries are GPU-enabled. The
-example inputs use small/demonstration grids; they are intended to verify the
-workflow and are **not** converged production settings. Real production
-calculations require k/q-mesh, empty-band, smearing, and transport-grid
-convergence tests.
+The `test.sh` scripts launch `epic.x` as a single process by default, which
+is still supported (OpenMP + BLAS). To use MPI q distribution, run the same
+input manually after the workflow or replace that step:
+
+```bash
+export OPENBLAS_NUM_THREADS=1
+"$MPIRUN" -np 4 "$QE_BIN/epic.x" < epic.in > epic.out 2> epic.err
+```
+
+Rank 0 reads and broadcasts the standard input; all ranks must run in the
+same working directory. `frohlich.x` and `tau.epic.x` are OpenMP-parallel
+single-process tools (do not launch `frohlich.x` under MPI).
 
 The `Si/boltztrap` and `GaAs/boltztrap` directories also contain
 `epic.tetra.in`, which selects linear tetrahedron integration on input line 8

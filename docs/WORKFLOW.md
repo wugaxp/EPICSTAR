@@ -633,18 +633,42 @@ machine uses this path.
 
 ### `epic.x`
 
- The two independent table builds (electronic Gaussian table and
- `el_ph_abs`) have OpenACC regions when compiled with `-acc`. The dominant
- scattering reduction runs on the host because it calls `symdyn_munu_new`
- per energy pair.  Gaussian mode is OpenMP-parallel over the
- valence/conduction energy grid and is bitwise independent of the thread
- count.  Tetrahedron mode traverses the full-grid tetrahedra once per band
- pair, accumulates contributions into thread-local target buffers, and
- reduces them after the loop; its last digits can vary with
- `OMP_NUM_THREADS`.  `epic.x` is a single process: run it with
- `OMP_NUM_THREADS` set to the free cores (e.g. 44 here) rather than under
- `mpirun`.  On a small Si smoke grid the OpenACC table build gives no
- speedup because of accelerator setup.  The dominant cost scales as
+The electronic Gaussian table and `el_ph_abs` table builds have OpenACC
+regions when compiled with `-acc`. The dominant Gaussian scattering
+reduction runs on the host because it calls `symdyn_munu_new` per energy
+pair. It is memory-bounded and blocked over k points and energy rows:
+
+* `EPIC_MAX_MEM_MB` (default `1024`) budgets the host workspace for the
+  temporary `el_ph_abs` k chunk, accumulated pair matrices, and per-thread
+  weight vectors; set `EPIC_VERBOSE=1` to log the chosen `kchunk`/`jjblock`.
+* `EPIC_USE_BLAS=1` (default) contracts the `(isub,jsub,ik)` complex weights
+  with `zgemv`; `EPIC_USE_BLAS=0` selects the direct sparse update and is
+  the bitwise reference path.
+* Gaussian mode is OpenMP-parallel over independent energy rows/pairs; with
+  host BLAS use `OPENBLAS_NUM_THREADS=1` or `MKL_NUM_THREADS=1` (e.g.
+  `OMP_NUM_THREADS=44` on this machine).
+* In the normal dm-qe MPI build (`-D__MPI`) the irreducible q blocks are
+  distributed round-robin over MPI ranks. Rank 0 reads the input controls
+  from stdin and broadcasts them; non-owners skip the large per-q payload
+  records; the accumulated `gavg`, `gavg_lr`, `v1`, and `F` are summed with
+  `MPI_ALLREDUCE` and only rank 0 writes the output files:
+
+  ```bash
+  export OPENBLAS_NUM_THREADS=1
+  mpirun -np 2 "$QE_BIN/epic.x" < epic.in > epic.out 2> epic.err
+  ```
+
+  All ranks must share the same working directory and readable input file.
+  Combine MPI and OpenMP by setting `OMP_NUM_THREADS` per rank. BLAS/MPI
+  summation order can change the last printed digits versus the direct
+  single-rank path; validate with a convergence/roundoff tolerance.
+
+Tetrahedron mode traverses the full-grid tetrahedra once per band pair,
+accumulates contributions into thread-local target buffers, and reduces
+them after the loop; its last digits can vary with `OMP_NUM_THREADS`. It
+keeps the full `el_ph_abs` table and can require substantial per-thread
+memory. On a small Si smoke grid the OpenACC table build gives no speedup
+because of accelerator setup. The dominant cost scales as
 
 \[
 O(N_q N_E N_\omega N_k^{irr} N_{\rm bnd}^2 N_{\rm ph}^2)
@@ -653,13 +677,22 @@ O(N_q N_E N_\omega N_k^{irr} N_{\rm bnd}^2 N_{\rm ph}^2)
 and is discussed in [`AUDIT.md`](AUDIT.md). Avoid assuming GPU speedup for
 `epic.x` without measuring the target grid.
 
-### `tau.epic.x`
+### `frohlich.x` and `tau.epic.x`
 
-`tau.epic.x` is lightweight serial post-processing (sub-second to a few
-seconds on the benchmark grids). It is not MPI/GPU parallelized. For large
-production scans, the dominant memory cost and performance notes are listed
-in [`AUDIT.md`](AUDIT.md): avoidable `tdf` storage, `gavg_lr` duplication,
-and per-mu allocations can be reduced in a future version.
+`frohlich.x` now parallelizes its angular-sample diagonalizations and the
+Frohlich-vertex/Simpson-weight pass with OpenMP (`OMP_NUM_THREADS`); the
+eigenvector-matching pass remains serial because it carries the previous
+direction. It is still a single-process tool and must not be launched under
+MPI (all ranks would write the same `.froh` file).
+
+`tau.epic.x` parallelizes its independent chemical-potential loops
+(Fermi/Bose, carrier/screening densities, inverse scattering rates,
+Frohlich/impurity contributions, tau, transport distribution, and
+conductivity moments) with OpenMP. File I/O and the final small matrix
+operations remain serial. It is not MPI/GPU parallelized; for large
+production scans the dominant memory cost and remaining I/O notes are in
+[`AUDIT.md`](AUDIT.md): avoidable `tdf` storage, `gavg_lr` duplication, and
+per-mu allocations can be reduced in a future version.
 
 ## 8. Validation checklist
 

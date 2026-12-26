@@ -25,8 +25,11 @@
 ! QE 8 port notes:
 !   * atm is dimensioned length 6 to match the current QE dynamical-matrix
 !     API (upstream QE 6.3 used length 3).
-!   * The Intel/NVHPC/OpenMP build is inherited from dm-qe; the routine is
-!     a small serial post-processing tool and does not call MPI.
+!   * The Intel/NVHPC/OpenMP build is inherited from dm-qe.  The angular
+!     sampling diagonalizations and Frohlich vertex passes are OpenMP
+!     parallel (OMP_NUM_THREADS); the eigenvector matching pass remains
+!     serial because it carries the previous-direction state.  This tool
+!     is still a single-process post-processor and does not call MPI.
 !--------------------------------------------------------------------
 program frohlich
 !--------------------------------------------------------------------
@@ -142,6 +145,9 @@ program frohlich
   real(DP), allocatable :: inveps_r_theta_phi(:,:,:)
   ! spherical averaged inverse eps_r
   real(DP), allocatable :: inveps_r(:)
+  ! per-direction raw diagonalization results for the OpenMP precompute pass
+  real(DP), allocatable :: w2_s(:,:,:), inveps_s(:,:,:,:)
+  complex(DP), allocatable :: z_s(:,:,:,:)
   ! work space for dynamic matrix
   complex(DP), allocatable :: dyn_work(:,:,:,:)
   ! work space for matching branch by similarity
@@ -153,7 +159,9 @@ program frohlich
                    fileig, lperm, lplasma, q, loto_2d, lfroh, nmesh
   INTRINSIC sin, cos
   !
-  ! code is parallel-compatible but not parallel
+  ! Pass 1 (below) diagonalizes all angular samples with OpenMP; pass 2
+  ! matches eigenvectors in the original serial direction order; pass 3
+  ! evaluates the Frohlich vertices/Simpson weights with OpenMP.
   !
 ! CALL mp_startup()
 ! CALL environment_start('FROHLICH')
@@ -254,17 +262,27 @@ program frohlich
         ALLOCATE (abs_similarity(3*nat,3*nat) )
         ALLOCATE (mask(3*nat) )
         ALLOCATE (tmp_w2(3*nat) )
-        ALLOCATE (dyn_work(3,3,nat,nat) )
         ALLOCATE (itau(nat))
         DO na=1,nat
            itau(na)=na
         END DO
-        ALLOCATE ( z(3*nat,3*nat), w2(3*nat) )
+        ALLOCATE ( z_s(3*nat,3*nat,nmesh,nmesh) )
+        ALLOCATE ( w2_s(3*nat,nmesh,nmesh) )
+        ALLOCATE ( inveps_s(3,3,nmesh,nmesh) )
         dy = pi  / dble(nmesh-1)
         dx = tpi / dble(nmesh-1)
+
+        ! Pass 1: diagonalize every direction independently in parallel.
+        ! The raw eigenvectors/eigenvalues are stored so that the serial
+        ! similarity matching below preserves the original traversal order.
+        !$omp parallel default(shared) &
+        !$omp private(phi, theta, qhat, qeq, inveps, nu, nv, &
+        !$omp         dyn_work, z, w2)
+        allocate(dyn_work(3,3,nat,nat), z(3*nat,3*nat), w2(3*nat))
+        !$omp do collapse(2) schedule(dynamic,1)
         DO i = 1, nmesh ! sampling phi
-           phi = dy * dble(i-1)
            DO j = 1, nmesh ! sampling theta
+              phi = dy * dble(i-1)
               theta = dx * dble(j-1)
               ! generate direction vector \hat{q}
               qhat(1) = cos(theta) * sin(phi)
@@ -279,13 +297,28 @@ program frohlich
                     inveps(nv,nu) = qhat(nv)*qhat(nu)/qeq/qeq/(qhat(1)**2+qhat(2)**2+qhat(3)**2)
                  END DO
               END DO
+              inveps_s(:,:,j,i) = inveps
               inveps_r_theta_phi(1,j,i) = sin(phi)/qeq
               dyn_work = dyn
               ! add nonanalytical part and diagonalize
               CALL nonanal ( nat, nat, itau, eps0, qhat, zstar, omega, dyn_work )
               CALL dyndiag(nat,ntyp,amass,ityp,dyn_work,w2,z)
-              ! ... order phonon dispersions using similarity of eigenvalues
-              ! ... Courtesy of Takeshi Nishimatsu, IMR, Tohoku University 
+              z_s(:,:,j,i) = z
+              w2_s(:,j,i) = w2
+           END DO ! sampling theta
+        END DO ! sampling phi
+        !$omp end do
+        deallocate(dyn_work, z, w2)
+        !$omp end parallel
+        ALLOCATE ( z(3*nat,3*nat), w2(3*nat) )
+
+        ! Pass 2: serial mode matching in the original (phi,theta) order.
+        ! This is the only phase with a carried dependency (matching to the
+        ! previous direction); the expensive diagonalizations were above.
+        DO i = 1, nmesh
+           DO j = 1, nmesh
+              z = z_s(:,:,j,i)
+              w2 = w2_s(:,j,i)
               IF (.NOT.ALLOCATED(tmp_z)) THEN
                  ALLOCATE(tmp_z(3*nat,3*nat))
               ELSE
@@ -301,18 +334,33 @@ program frohlich
                  z(:,:)= tmp_z(:,:)
               END IF
               tmp_z(:,:) = z(:,:)
-              CALL polar_mode_vertex_samp(nat,inveps,z,zstar,w2,omega,q2gl2_theta_phi(:,j,i))
+              z_s(:,:,j,i) = z
+              w2_s(:,j,i) = w2
+           END DO
+        END DO
+
+        ! Pass 3: mode effective charges / Fröhlich vertices and angular
+        ! Simpson weights are independent once the mode order is fixed.
+        !$omp parallel do collapse(2) schedule(dynamic,1) default(shared) &
+        !$omp private(phi, na)
+        DO i = 1, nmesh
+           DO j = 1, nmesh
+              phi = dy * dble(i-1)
+              CALL polar_mode_vertex_samp(nat,inveps_s(:,:,j,i), &
+                   z_s(:,:,j,i),zstar,w2_s(:,j,i),omega,q2gl2_theta_phi(:,j,i))
               DO na = 1,3*nat
-                 IF (w2(na) > eps8) THEN
-                    w_theta_phi(na,j,i)     = sqrt(w2(na)) * sin(phi)
+                 IF (w2_s(na,j,i) > eps8) THEN
+                    w_theta_phi(na,j,i)     = sqrt(w2_s(na,j,i)) * sin(phi)
                     q2gl2_theta_phi(na,j,i) = q2gl2_theta_phi(na,j,i) * sin(phi)
                  ELSE
-                    w_theta_phi(na,j,i)     = -sqrt(abs(w2(na))) * sin(phi)
+                    w_theta_phi(na,j,i)     = -sqrt(abs(w2_s(na,j,i))) * sin(phi)
                     q2gl2_theta_phi(na,j,i) = 0.d0
                  END IF
               END DO
-           END DO ! sampling theta
-        END DO ! sampling phi
+           END DO
+        END DO
+        !$omp end parallel do
+        DEALLOCATE ( z_s, w2_s, inveps_s )
         call simp2(3*nat, nmesh, nmesh, q2gl2_theta_phi, dx, dy, q2gl2)
         call simp2(3*nat, nmesh, nmesh, w_theta_phi,     dx, dy, wavg)
         call simp2(1    , nmesh, nmesh, inveps_r_theta_phi, dx, dy, inveps_r)

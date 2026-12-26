@@ -7,7 +7,7 @@
 #
 # Optional environment variables:
 #   MPIRUN, NP, OMP_NUM_THREADS, CUDA_VISIBLE_DEVICES,
-#   EPIC_THREADS (OpenMP threads for the serial-process epic.x; default nproc)
+#   EPIC_THREADS (OpenMP threads for epic.x and tau.epic.x; default nproc)
 #
 # The small input grids are demonstration/test settings, not production
 # converged parameters. See ../../docs/WORKFLOW.md before increasing grids.
@@ -60,10 +60,11 @@ ln -fs ./Si-boltz/Si.sigxx    ./Si.sigxx
 ln -fs ./Si-boltz/Si.transdos ./Si.transdos
 
 # Step 7.2: generalized Eliashberg function
-OMP_NUM_THREADS="${EPIC_THREADS:-$(nproc)}" "$QE_BIN/epic.x" < epic.in > epic.out 2>> test.err
+OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}" \
+  OMP_NUM_THREADS="${EPIC_THREADS:-$(nproc)}" "$QE_BIN/epic.x" < epic.in > epic.out 2>> test.err
 
 # Step 8: transport properties
-"$QE_BIN/tau.epic.x" < tau.in > tau.out 2>> test.err
+OMP_NUM_THREADS="${EPIC_THREADS:-$(nproc)}" "$QE_BIN/tau.epic.x" < tau.in > tau.out 2>> test.err
 
 # Optional fixed-carrier-density run:
-# "$QE_BIN/tau.epic.x" < tau.fixed_doping.in > tau.fixed_doping.out 2>> test.err
+# OMP_NUM_THREADS="${EPIC_THREADS:-$(nproc)}" "$QE_BIN/tau.epic.x" < tau.fixed_doping.in > tau.fixed_doping.out 2>> test.err

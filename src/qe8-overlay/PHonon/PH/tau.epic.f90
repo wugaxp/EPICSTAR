@@ -92,6 +92,12 @@
   ! tf-eph/imp, prefix.invtau_imp.dat for imp, and
   ! prefix.invtau_alloy.dat for -alloy modes.
   !
+  ! OpenMP note: the independent chemical-potential sample loops (Fermi/Bose
+  ! functions, carrier/screening densities, invtau, Frohlich/impurity rates,
+  ! tau, tdf and transport moments) are parallelized with OMP_NUM_THREADS.
+  ! Each m sample writes only its own array slice, so results are independent
+  ! of the thread count; file I/O and output remain serial.
+  !
   ! Original EPIC STAR implementation by Deng Tianqi (2020), adapted to the
   ! dm-qe/QE 8 build in this repository.
   !============================================!
@@ -807,6 +813,7 @@
        if (m > 500) write(0,*) 'warning: fixed-doping bisection not converged after 500 steps'
     end if
     write(6,*) "calculating Fermi and Bose functions"
+    !$omp parallel do default(shared) private(i)
     do m = 1, nmu
        if (.not. fixed_n) mu(m) = mu1 + dmu * dble(m-1)
        do i = 1, (loc_ev+loc_ec)/2
@@ -823,6 +830,7 @@
          !write(6,*) fe(i,m) 
        end do
     end do
+    !$omp end parallel do
     if (epic) then
        do nu = 1, nmodes
           ! Legacy diagnostic; retained for output/format compatibility.
@@ -853,6 +861,7 @@
     ! gives n_h = integral (1-f) rho(E) dE.  ntot is the total density n_e+n_h
     ! used by the combined mobility and Debye screening; fixed_n handled a
     ! signed net density n_e-n_h internally above.
+    !$omp parallel do default(shared) private(i)
     do m = 1, nmu
        do i = 1, nlines
           if (en(i) >= Eg) then
@@ -862,16 +871,19 @@
           end if
        end do
     end do
+    !$omp end parallel do
     n_e = n_e / volume * de_dos
     n_h = n_h / volume * de_dos
     ntot= n_e + n_h
     if (thomasfermi .or. impurity) then
        write(6,*) "calculating screening length"
+       !$omp parallel do default(shared) private(i)
        do m = 1, nmu
           do i = 1, nlines
              LDm2(m) = LDm2(m) + neg_dfde(i,m)*dos(i)
           end do
        end do
+       !$omp end parallel do
        factor = de_dos / volume / electronvolt_si * e2ke * fpi / eps_r
        do m = 1, nmu
           LDm2(m) = abs(LDm2(m)) *factor
@@ -892,6 +904,10 @@
     if (.not. crta) then
        write(6,*) "calculating tau^{-1}"
        if (epic) then
+          ! Each chemical-potential sample writes only its own invtau(:,:,m)
+          ! slice; per-sample energy summation order is unchanged.
+          !$omp parallel do schedule(dynamic,1) default(shared) &
+          !$omp private(i, ii, j, jj, nu)
           do m = 1, nmu
              do i = loc_min, loc_ev - 1
                 ! Map the initial state's actual energy onto the epic.x
@@ -954,12 +970,14 @@
                 end do
              end do
           end do
+          !$omp end parallel do
        end if
        if (.not. epic) then
           factor = tpi / gs / hbar
        else
           factor = de_dos * tpi / gs / hbar
        end if
+       !$omp parallel do default(shared) private(i, nu)
        do m = 1, nmu
           do i = 1, nlines
              do nu = 1, nmodes
@@ -967,6 +985,7 @@
              end do
           end do
        end do
+       !$omp end parallel do
 
        if ((lfroh .or. impurity)) then
           allocate(m_eff_b(nlines))
@@ -1002,6 +1021,8 @@
           ! hopefully not too bad
           factor = sqrt(electronmass_si)*volume/pi/hbar/hbar/sqrt(2.d0*electronvolt_si) !* gs * hbar / tpi
           if (thomasfermi) then
+             !$omp parallel do schedule(dynamic,1) default(shared) &
+             !$omp private(i, nu, i_up, i_dn, e_eff, tmp, factor2)
              do m = 1, nmu
                 factor2 = h2b2me * LDm2(m)
                 do i = loc_min, loc_ev-1
@@ -1059,7 +1080,10 @@
                    end do
                 end do
              end do
+             !$omp end parallel do
           else
+             !$omp parallel do schedule(dynamic,1) default(shared) &
+             !$omp private(i, nu, i_up, i_dn)
              do m = 1, nmu
                 do i = loc_min, loc_ev-1
                    do nu = 1, nmodes
@@ -1106,10 +1130,13 @@
                    end do
                 end do
              end do
+             !$omp end parallel do
           end if
        end if
 
        if (impurity) then
+          !$omp parallel do schedule(dynamic,1) default(shared) &
+          !$omp firstprivate(n_imp) private(i, e_eff, tmp, factor)
           do m = 1, nmu
              if (.not. fixed_imp) n_imp = abs(n_e(m)-n_h(m))
              factor = abs(n_imp)*(e2ke*fpi/eps_r)**2/pi/16.d0/sqrt(2.d0*electronmass_si)/(electronvolt_si**1.5d0)
@@ -1134,9 +1161,11 @@
                 endif
              end do
           end do
+          !$omp end parallel do
        end if
 
        write(6,*) "calculating tau"
+       !$omp parallel do default(shared) private(i, nu)
        do m = 1, nmu
           do i = 1, nlines
              do nu = 1, nmodes
@@ -1151,10 +1180,12 @@
              end if
           end do
        end do
+       !$omp end parallel do
     end if ! not crta
 
     write(6,*) "calculating transport distribution function"
     if (crta) then
+       !$omp parallel do default(shared) private(i, v, u)
        do m = 1, nmu
           do i = 1, nlines
              do v = 1, nd
@@ -1164,7 +1195,9 @@
              end do
           end do
        end do
+       !$omp end parallel do
     else
+       !$omp parallel do default(shared) private(i, v, u)
        do m = 1, nmu
           do i = 1, nlines
              do v = 1, nd
@@ -1174,8 +1207,11 @@
              end do
           end do
        end do
+       !$omp end parallel do
     end if
 
+    !$omp parallel do schedule(dynamic,1) default(shared) &
+    !$omp private(i, v, u, en_mu, en_mu2)
     do m = 1, nmu
        do i = 1, nlines
           if (en(i) > Eg) then
@@ -1204,11 +1240,13 @@
           end if
        end do
     end do
+    !$omp end parallel do
 
     sigma   = sigma_e + sigma_h
     sigS    = sigS_e  + sigS_h
     bigK    = bigK_e  + bigK_h
 
+    !$omp parallel do default(shared) private(v, u)
     do m = 1, nmu
        do v = 1, nd
           do u = 1, nd
@@ -1220,6 +1258,7 @@
           end do
        end do
     end do
+    !$omp end parallel do
 
     write(6, '("Calculating S, PF, and kappa_e through matrix operations")')
 

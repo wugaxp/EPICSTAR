@@ -29,8 +29,8 @@ run_mpi "$QE_BIN/pw.x" -in scf.in > scf.out 2> test.err
 # Step 2: DFPT for dV_scf and dielectric/Born data
 run_mpi "$QE_BIN/ph.x" -in ph.in > ph.out 2>> test.err
 
-# Step 2.1: optional polar Frohlich coupling strength
-"$QE_BIN/frohlich.x" -in froh.in > froh.out 2>> test.err
+# Step 2.1: optional polar Frohlich coupling strength (OpenMP angular samples)
+OMP_NUM_THREADS="${EPIC_THREADS:-$(nproc)}" "$QE_BIN/frohlich.x" -in froh.in > froh.out 2>> test.err
 
 # Step 3: rerun SCF with empty bands
 run_mpi "$QE_BIN/pw.x" -in scf.elph.in > scf.elph.out 2>> test.err
@@ -60,8 +60,9 @@ ln -fs ./GaAs-boltz/GaAs.sigxx    ./GaAs.sigxx
 ln -fs ./GaAs-boltz/GaAs.transdos ./GaAs.transdos
 
 # Step 7.2: generalized Eliashberg function
-# epic.x is one process; its energy loop is OpenMP-parallel.
-OMP_NUM_THREADS="${EPIC_THREADS:-$(nproc)}" "$QE_BIN/epic.x" < epic.in > epic.out 2>> test.err
+# epic.x is one process by default; OpenMP + BLAS are enabled below.
+OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}" \
+  OMP_NUM_THREADS="${EPIC_THREADS:-$(nproc)}" "$QE_BIN/epic.x" < epic.in > epic.out 2>> test.err
 
 # Step 8: transport properties including the polar correction
-"$QE_BIN/tau.epic.x" < tau.in > tau.out 2>> test.err
+OMP_NUM_THREADS="${EPIC_THREADS:-$(nproc)}" "$QE_BIN/tau.epic.x" < tau.in > tau.out 2>> test.err
