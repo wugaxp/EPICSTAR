@@ -417,8 +417,15 @@ References:
   --gpu-architecture=sm_$(CUDA_ARCH)`, plus `-lstdc++` at link); CPU builds
   do not reference it. On RTX 2060 SUPER the compact sparse kernel reduced
   q8 contraction from 5.46 s (first sparse prototype) and 30.44 s (dense
-  cuBLAS) to 0.786 s, matching the host path. On L40S it takes
-  0.145/0.856 s for q8/q11 versus host 0.292/1.669 s at T96.
+  cuBLAS) to 0.786 s, matching the host path.
+  The 2026-12-27 update removes the `gauss_ee` device-to-host-to-device
+  round trip (the table is built and retained on the device), caches the
+  k-dependent Gaussian factors within each `(ikc,isub)` column group, and
+  accumulates the long-range scalar in parallel during the tile scan
+  followed by a warp/block reduction; the old serial thread-0 scan over
+  every k column was the largest single kernel bottleneck. L40S q8/q11
+  contraction is now 0.059/0.331 s versus feat2 host 0.147/0.908 s at T96
+  (q8/q11 output is bitwise identical to the host path).
 - **`epic.x` MPI q distribution.** With the normal dm-qe `-D__MPI` build
   (`use mpi`), rank 0 reads the input controls from stdin and broadcasts
   them; irreducible q blocks are assigned round-robin. Non-owner ranks skip
@@ -465,7 +472,9 @@ real q8 x=0 (`fr00`, 29 q blocks, 8 bands, 40 MB `epa.k`) and q11 x=0
 | feat2 CPU, final (T96) | 2.13 | 5.01 | 0.152 | 0.904 | F/invq2 exact; g2 q8 max 1.0e-9, q11 exact |
 | feat2 CPU, final (T48) | 2.21 | 5.61 | 0.231 | 1.440 | same |
 | feat1 host path (T96) | 2.56 | 6.87 | 0.292 | 1.669 | same |
-| feat1 GPU sparse path (T48/T96 best) | 2.64 (T48) | 4.32 (T96) | 0.145 | 0.856 | bitwise equal to feat1 host path |
+| feat1 GPU sparse path (T48/T96 best, previous) | 2.64 (T48) | 4.32 (T96) | 0.145 | 0.856 | bitwise equal to feat1 host path |
+| feat2 CPU, 2026-12-27 rerun (T96) | 2.20 | 5.17 | 0.147 | 0.908 | bitwise equal to reference |
+| feat1 GPU optimized kernel (T96) | 2.93 | 4.67 | 0.059 | 0.331 | bitwise equal to CPU/GPU reference |
 
 The pre-fast-symmetry row is the feat2 gfortran/OpenBLAS build after
 indexed I/O and host OpenMP table building but with the upstream
@@ -477,6 +486,16 @@ faster on q8 and 1.95x faster on q11 than the host direct-sparse
 contraction. On the local RTX 2060 SUPER (1:32 FP64:FP32), compact sparse
 GPU contraction is 0.786 s for q8 versus 0.299 s on the host, so the
 consumer-GPU FP64 boundary still favors the host.
+
+The 2026-12-27 rerun confirms the same boundary: the optimized GPU kernel is
+2.5-2.8x faster than the host contraction and makes q11 9% faster end-to-end
+(4.67 versus 5.17 s), while q8 remains slower on the GPU (2.93 versus 2.20 s)
+because file I/O, per-window OpenACC setup, and host symmetry dominate once
+contraction is below 0.06 s. Two-rank/two-GPU MPI runs on feat1 show 0.166 s
+contraction per rank on q11, but 5.07 s end-to-end wall time because MPI and
+per-rank CUDA startup cost about 3 s; MPI scaling is therefore useful for
+larger q sets, while two independent q11 calculations are better run as two
+single-rank GPU jobs on the two L40S cards.
 
 `g2` differs from the pre-fast-symmetry baseline only by the last printed
 digit on q8 (`max_abs = 1.0e-9`, `max_rel = 1.7e-8`, 0 entries above
@@ -530,13 +549,17 @@ system size; run the target GaAs/polar case with `OMP_NUM_THREADS=1` and
    0.856 s to 1.22 s (recomputing the product per symmetry row), and a
    shared-memory mode cache for the same fusion increased it to 3.20 s
    (shared-memory occupancy loss). Neither beat the precomputed-table
-   sparse kernel, so both were reverted; the retained kernel is the
-   0.856 s version. Remaining GPU opportunities: (a) persistent device
+   sparse kernel, so both were reverted. The retained + updated kernel is
+   dominated by the sparse column scan; per-window OpenACC buffer creation,
+   host `el_ph_win` packing, q-block reading, and host symmetry remain
+   visible in the 4.67 s q11 wall time while contraction itself is only
+   0.331 s. Remaining GPU opportunities: (a) persistent device
    buffers/custom CUDA launches to remove per-q/window OpenACC data motion,
    (b) a tiled fusion that materializes each product column once without
    reducing occupancy, and (c) full-rate FP64 hardware or validated mixed
    precision. The tetrahedron branch still keeps the full `el_ph_abs` table
-   and is not GPU-accelerated.
+   and is not GPU-accelerated. The optimized kernel requires FP64-capable
+   hardware; the consumer RTX 2060 SUPER boundary remains host-favored.
 2. **`epic.x` remaining I/O.** `.epa.k` is now indexed and only owned q
    payloads are read, but each rank still performs serial stream reads and
    seeks; native MPI-IO collective reads/pre-indexed offsets are the next

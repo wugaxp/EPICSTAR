@@ -306,15 +306,23 @@ the condensed sequence is:
   `EPIC_USE_GPU_CONTRACT=1` builds `epic_gpu_sparse.cu` and runs one CUDA
   block per active pair with a deterministic compacted shared-memory
   nonzero list per 256-column tile; no dense weight matrix or reduction
-  scan is created. On RTX 2060 SUPER q8 contraction drops from 30.44 s
-  (dense cuBLAS) and 5.46 s (first sparse prototype) to 0.786 s (host
-  0.299 s, so consumer FP64 still favors host). On L40S it takes
-  0.145/0.856 s for q8/q11 versus host 0.292/1.669 s; end-to-end q11 is
-  4.32 s vs 6.87 s host, while q8 is near parity (2.64 vs 2.56 s). Output
+  scan is created. The 2026-12-27 update keeps the Gaussian table on the
+  device instead of copying it back and forth per window, caches k-dependent
+  Gaussian factors within each `(ikc,isub)` group, and fuses the long-range
+  scalar accumulation into the tile scan with a warp/block reduction. L40S
+  q8/q11 contraction is now 0.059/0.331 s versus feat2 host 0.147/0.908 s
+  at T96; the q8/q11 output files are bitwise identical to the host path.
+  End-to-end q11 is 4.67 s on GPU versus 5.17 s on CPU (T96), while q8 is
+  slower on GPU (2.93 s versus 2.20 s) because per-window OpenACC setup,
+  q-block I/O, and host symmetry dominate after contraction drops below
+  0.06 s. Two-rank/two-GPU MPI on feat1 gives 0.166 s contraction per rank
+  and 5.07 s total q11 wall time (startup dominates); for independent q11
+  calculations run two single-rank jobs on the two GPUs instead. Output
   matches the host path bitwise. The helper is compiled only for `-D__CUDA`
-  builds (`nvcc`, `sm_$(CUDA_ARCH)`, `-lstdc++`). Remaining GPU overhead is
-  per-q/window OpenACC data motion and host symmetry/I/O; persistent device
-  buffers or fusing the `el_ph_abs` product are the next steps.
+  builds (`nvcc`, `sm_$(CUDA_ARCH)`, `-lstdc++`). On consumer RTX 2060
+  SUPER (1:32 FP64:FP32) the host path still wins. Remaining GPU overhead
+  is per-window OpenACC buffer creation, host symmetry, and serial q-block
+  I/O; persistent device buffers remain the next GPU optimization.
 - **`tau.epic.x` memory reduction.** The transport distribution is fused
   into the conductivity/Seebeck/thermal moment loop; the full
   `tdf(3,3,nlines,nmu)` array is no longer allocated or read back. The

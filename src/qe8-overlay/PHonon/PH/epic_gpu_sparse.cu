@@ -79,6 +79,8 @@ __global__ void sparse_pair_kernel(
   }
 
   double vtmp = 0.0;
+  double lr_acc = 0.0;
+  __shared__ double lr_shared[32];
   for (int tile0 = 0; tile0 < ncols; tile0 += kWeightTile) {
     const int tile_len =
         (ncols - tile0 < kWeightTile) ? (ncols - tile0) : kWeightTile;
@@ -89,34 +91,65 @@ __global__ void sparse_pair_kernel(
     int iloc[8];
     int cnt = 0;
     const int cstart = tid * chunk;
+    // Consecutive columns share one (ikc,isum) pair whenever nsub divides
+    // the per-thread chunk.  Cache the three k-dependent Gaussian factors
+    // for that pair instead of reloading them for every jsub column.  The
+    // arithmetic for each surviving weight is unchanged and keeps the same
+    // column order as the host direct-sparse loop.
+    int cached_key = -1;
+    int cached_ikk = 0, cached_ikq = 0, cached_isub = 0;
+    double cached_weight1 = 0.0, cached_weight2 = 0.0;
+    bool cached_active = false;
     for (int j = 0; j < chunk && cnt < 8; ++j) {
       const int i = cstart + j;
       if (i >= tile_len) break;
       const int col0 = tile0 + i;
-      int c = col0;
-      const int jsub = c % nsub + 1;
-      c /= nsub;
-      const int isub = c % nsub + 1;
-      const int ikc = c / nsub;  // 0-based k-chunk index
-      const int ik = nk0 + ikc;  // 1-based epa.k index
-      const int ikk = ikks[ik - 1];
-      const int ikq = ikqs[ik - 1];
-      const double weight = weight0 * wk[ikk - 1];
+      const int jsub = col0 % nsub + 1;
+      const int key = col0 / nsub;  // (ikc * nsub + (isub - 1))
+      if (key != cached_key) {
+        cached_key = key;
+        const int isub = key % nsub + 1;
+        cached_isub = isub;
+        const int ikc = key / nsub;  // 0-based k-chunk index
+        const int ik = nk0 + ikc;    // 1-based epa.k index
+        cached_ikk = ikks[ik - 1];
+        cached_ikq = ikqs[ik - 1];
+        const double weight = weight0 * wk[cached_ikk - 1];
+        const double g_is_kk_j =
+            gauss_at(gauss_ee, nsub, nkstot, jjmax, isub, cached_ikk,
+                     jj_glob);
+        cached_active = (g_is_kk_j > 0.0);
+        if (cached_active) {
+          cached_weight1 = weight * g_is_kk_j;
+          cached_weight2 =
+              weight * gauss_at(gauss_ee, nsub, nkstot, jjmax, isub,
+                                 cached_ikk, kk + jj_glob - ndemax);
+        }
+      }
       double w = 0.0;
-      const double g_is_kk_j = gauss_at(gauss_ee, nsub, nkstot, jjmax,
-                                        isub, ikk, jj_glob);
-      if (g_is_kk_j > 0.0) {
-        const double weight1 = weight * g_is_kk_j;
-        const double weight2 =
-            weight * gauss_at(gauss_ee, nsub, nkstot, jjmax, isub, ikk,
-                              kk + jj_glob - ndemax);
+      if (cached_active) {
         const double g_js_ikq_shift =
-            gauss_at(gauss_ee, nsub, nkstot, jjmax, jsub, ikq,
+            gauss_at(gauss_ee, nsub, nkstot, jjmax, jsub, cached_ikq,
                      kk + jj_glob - ndemax);
         if (g_js_ikq_shift > 0.0) {
-          w = weight1 * g_js_ikq_shift +
-              weight2 * gauss_at(gauss_ee, nsub, nkstot, jjmax, jsub, ikq,
-                                 jj_glob);
+          w = cached_weight1 * g_js_ikq_shift +
+              cached_weight2 * gauss_at(gauss_ee, nsub, nkstot, jjmax,
+                                        jsub, cached_ikq, jj_glob);
+        }
+        // The long-range scalar is a sum over (ikc, isub), independent of
+        // jsub.  Add it once per key on the jsub==1 column so the serial
+        // thread-0 loop over all k columns disappears.  The per-thread sum
+        // is reduced below together with the other pair bookkeeping.
+        if (jsub == 1) {
+          const double g_is_ikq_shift =
+              gauss_at(gauss_ee, nsub, nkstot, jjmax, cached_isub,
+                       cached_ikq, kk + jj_glob - ndemax);
+          if (g_is_ikq_shift > 0.0) {
+            lr_acc += cached_weight1 * g_is_ikq_shift +
+                      cached_weight2 * gauss_at(gauss_ee, nsub, nkstot,
+                                                jjmax, cached_isub,
+                                                cached_ikq, jj_glob);
+          }
         }
       }
       if (w != 0.0) {
@@ -177,33 +210,17 @@ __global__ void sparse_pair_kernel(
     sum_dev[sm_off + 1] = acc_im;
   }
 
-  // Long-range scalar weight and vtmp1 bookkeeping are summed once per pair
-  // in the same column order as the host direct-sparse loop.
+  // Reduce the long-range scalar accumulated during the column scan.  Use
+  // a deterministic warp-then-block tree; the result differs from the old
+  // serial thread-0 sum only at double-precision roundoff.
+  for (int off = 16; off > 0; off >>= 1) {
+    lr_acc += __shfl_down_sync(0xffffffffu, lr_acc, off);
+  }
+  if (lane == 0) lr_shared[warp] = lr_acc;
+  __syncthreads();
   if (tid == 0) {
     double lr = 0.0;
-    for (int ikc = 0; ikc < nkchunk; ++ikc) {
-      const int ik = nk0 + ikc;
-      const int ikk = ikks[ik - 1];
-      const int ikq = ikqs[ik - 1];
-      const double weight = weight0 * wk[ikk - 1];
-      for (int isub = 1; isub <= nsub; ++isub) {
-        const double g_is_kk_j = gauss_at(gauss_ee, nsub, nkstot, jjmax,
-                                          isub, ikk, jj_glob);
-        if (g_is_kk_j > 0.0) {
-          const double weight1 = weight * g_is_kk_j;
-          const double weight2 =
-              weight * gauss_at(gauss_ee, nsub, nkstot, jjmax, isub, ikk,
-                                kk + jj_glob - ndemax);
-          if (gauss_at(gauss_ee, nsub, nkstot, jjmax, isub, ikq,
-                       kk + jj_glob - ndemax) > 0.0) {
-            lr += weight1 * gauss_at(gauss_ee, nsub, nkstot, jjmax, isub,
-                                     ikq, kk + jj_glob - ndemax) +
-                  weight2 * gauss_at(gauss_ee, nsub, nkstot, jjmax, isub,
-                                     ikq, jj_glob);
-          }
-        }
-      }
-    }
+    for (int w = 0; w < nwarps; ++w) lr += lr_shared[w];
     vtmp1_dev[pair] += vtmp;
     lr_dev[pair] += lr;
   }

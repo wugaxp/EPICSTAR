@@ -411,6 +411,8 @@ program epic
   logical :: gpu_contract
   integer :: mpi_rank, mpi_size, mpi_ierr, nreduce
   real(dp) :: prof_t0, prof_t1, prof_hash_total, prof_match_total
+  real(dp) :: prof_qread, prof_win, prof_write, prof_tmp0
+  real(dp) :: prof_pack, prof_ep, prof_call, prof_sub0
   integer(kind=8), allocatable :: rec_pos(:), rec_len(:)
   integer :: nrec_file, qrec_base
   real(dp) :: eb_g, half_g
@@ -731,6 +733,12 @@ program epic
   F = 0.0d0
   ! evaluate g^2 distribution
   v1 = 0.d0
+  prof_qread = 0.0_dp
+  prof_win = 0.0_dp
+  prof_write = 0.0_dp
+  prof_pack = 0.0_dp
+  prof_ep = 0.0_dp
+  prof_call = 0.0_dp
   do iq = 1, nqs
     xq(:) = x_q(:, iq)
     invq2 = tpiba*tpiba*(xq(1)*xq(1)+xq(2)*xq(2)+xq(3)*xq(3))
@@ -745,6 +753,7 @@ program epic
     q_owner = int(minloc(q_load, dim=1)) - 1
     q_load(q_owner + 1) = q_load(q_owner + 1) + q_cost
     if (q_owner /= mpi_rank) cycle
+    prof_tmp0 = wall_time()
     if (mpi_rank == 0) then
       write(s1, '(i8)') iq
       write(s2, '(i8)') nkstot
@@ -869,20 +878,25 @@ program epic
       end if
     end do
    !call star_q (xq, at, bg, nsym, s, invs, nq, sxq, isq, imq, .TRUE. )
+    prof_qread = prof_qread + (wall_time() - prof_tmp0)
     if (ijob .eq. 5) then
+      prof_tmp0 = wall_time()
       weight0 = wq(iq) * wspin
       do ii = 1, nwin
         if (.not. use_tetra) then
           ! prepare look-up table for gaussian
           allocate(gauss_ee(nsubbnd(ii), nkstot,nemax+ndemax))
-          gauss_ee = 0.d0
           ! On CUDA builds the optional GPU-contraction mode keeps the
           ! Gaussian table on device; every host-contraction mode builds it
           ! directly with OpenMP, avoiding a device round trip.
           half_g = 10.0_dp / gtmp1
 #ifdef __CUDA
           if (gpu_contract) then
-            !$acc data copyin(et,egrid,bpair,de,nsubbnd) copyout(gauss_ee)
+            ! Keep the Gaussian table on the device between construction and
+            ! the sparse contraction.  The previous copyout/copyin round trip
+            ! transferred one full (nband,nk,nemax) table per q/window.
+            !$acc enter data create(gauss_ee)
+            !$acc data copyin(et,egrid,bpair,de,nsubbnd) present(gauss_ee)
             !$acc parallel loop collapse(2) present(et,egrid,gauss_ee) private(ibnd)
             do jj = 1, nemax+ndemax
               do ik = 1, nkstot ! including both k and k+q
@@ -900,10 +914,11 @@ program epic
             !$acc end data
           else
 #endif
-            ! Loop over band energies and fill only the narrow Gaussian
-            ! support around each eigenvalue; this replaces the previous
-            ! O(nk*nemax) scalar scan of the whole grid, and the remaining
-            ! entries stay zero from gauss_ee = 0 above.
+            ! Host path: initialize the full table once, then fill only the
+            ! narrow Gaussian support around each eigenvalue.  The GPU path
+            ! initializes every element in its device kernel and skips this
+            ! host write entirely.
+            gauss_ee = 0.d0
             !$omp parallel do collapse(2) &
             !$omp   private(ibnd, eb_g, jlo_g, jhi_g, jj)
             do ik = 1, nkstot ! including both k and k+q
@@ -925,6 +940,7 @@ program epic
           end if
 #endif
         end if
+        prof_sub0 = wall_time()
         gauss_ep = 0.d0
         do kk = 1, 2*ndemax-1
           do ll = 1, nmodes
@@ -935,10 +951,12 @@ program epic
             F(kk,ii) = F(kk,ii) + gauss_ep(ll,kk,1,1,1)*wq(iq)
           end do
         end do
+        prof_ep = prof_ep + (wall_time() - prof_sub0)
         ! Pack only the active band window into a contiguous host slice
         ! before any OpenACC copy.  The full el_ph_mat still has all bands
         ! required by other windows, but only nsub^2*nk*nmodes elements are
         ! transferred to the device for this window.
+        prof_sub0 = wall_time()
         allocate(el_ph_win(nsubbnd(ii), nsubbnd(ii), nksqtot, nmodes))
         !$omp parallel do collapse(2) private(isub, jsub, ibnd, jbnd)
         do ll = 1, nmodes
@@ -953,6 +971,8 @@ program epic
           enddo
         enddo
         !$omp end parallel do
+        prof_pack = prof_pack + (wall_time() - prof_sub0)
+        prof_sub0 = wall_time()
         ! Gaussian mode uses a memory-bounded, BLAS-based helper; the
         ! tetrahedron path keeps the full k table because tetrahedra
         ! address arbitrary vertices.  Both paths are OpenMP-safe.
@@ -979,11 +999,32 @@ program epic
           call tetra_scatter_window(ii, iq, el_ph_abs)
           deallocate(el_ph_abs)
         else
-          call gaussian_scatter_window(ii, iq)
+#ifdef __CUDA
+          if (gpu_contract) then
+            ! gauss_ee was created above and must be present on the device
+            ! for the sparse contraction; the data region is exited below.
+            !$acc data present(gauss_ee)
+            call gaussian_scatter_window(ii, iq)
+            !$acc end data
+          else
+#endif
+            call gaussian_scatter_window(ii, iq)
+#ifdef __CUDA
+          end if
+#endif
         end if
+        prof_call = prof_call + (wall_time() - prof_sub0)
         deallocate(el_ph_win)
-        if (allocated(gauss_ee)) deallocate(gauss_ee)
+        if (allocated(gauss_ee)) then
+#ifdef __CUDA
+          if (gpu_contract) then
+            !$acc exit data delete(gauss_ee)
+          end if
+#endif
+          deallocate(gauss_ee)
+        end if
       enddo ! nwin
+      prof_win = prof_win + (wall_time() - prof_tmp0)
     endif
 
     deallocate(xk)
@@ -1036,6 +1077,7 @@ program epic
     enddo
   endif
 
+  prof_tmp0 = wall_time()
   if (mpi_rank == 0) then
   open(uno, file = trim(prefix)//'.epic.g2', form = 'formatted', status = 'replace')
   write(6, '("Writing file ", a)') trim(prefix)
@@ -1083,12 +1125,17 @@ program epic
   endif
   close(uno, status = 'keep')
   endif ! mpi_rank == 0
+  prof_write = wall_time() - prof_tmp0
 
   if (mpi_rank == 0 .and. epic_verbose) then
     write(6, '("    profile: external hash = ",f10.4," s, external match = ",f10.4)') &
         prof_hash_total, prof_match_total
     write(6, '("    profile: gaussian build = ",f10.4," s, contraction = ",f10.4," s, symmetry block = ",f10.4," s")') &
         prof_build_time, prof_contract_time, prof_sym_time
+    write(6, '("    profile: qread = ",f10.4," s, window total = ",f10.4," s, write = ",f10.4," s")') &
+        prof_qread, prof_win, prof_write
+    write(6, '("    profile: ep = ",f10.4," s, pack = ",f10.4," s, call = ",f10.4," s")') &
+        prof_ep, prof_pack, prof_call
   end if
 
   if (allocated(q_load)) deallocate(q_load)
@@ -1208,7 +1255,8 @@ contains
     ! Keep the active-band el_ph_win slice resident on the device only for
     ! the GPU-contraction path.  Host-contraction paths build and contract
     ! el_ph_abs on the host with OpenMP and skip all OpenACC transfers.
-    !$acc data if(use_gpu_here) copyin(el_ph_win,gauss_ee,wk,ikks,ikqs) &
+    !$acc data if(use_gpu_here) present(gauss_ee) &
+    !$acc&     copyin(el_ph_win,wk,ikks,ikqs) &
     !$acc&     create(el_ph_abs_chunk,sum_dev,vtmp1_dev,lr_dev,pair_jj_list,pair_kk_list)
 
     do jj0 = 1, ne_win, nb_jj
