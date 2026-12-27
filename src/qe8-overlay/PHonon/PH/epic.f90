@@ -231,12 +231,32 @@ module epic_blas_mod
   end interface
 end module epic_blas_mod
 
+module epic_profile_mod
+  use kinds, only : dp
+  implicit none
+  real(dp), save :: prof_sym_time = 0.0_dp
+  real(dp), save :: prof_build_time = 0.0_dp
+  real(dp), save :: prof_contract_time = 0.0_dp
+contains
+  function wall_time() result(t)
+    real(dp) :: t
+    integer(8) :: count, rate
+    call system_clock(count, rate)
+    if (rate > 0) then
+      t = dble(count) / dble(rate)
+    else
+      t = 0.0_dp
+    end if
+  end function wall_time
+end module epic_profile_mod
+
 program epic
   use kinds, only : dp
   use constants, only : ry_to_cmm1, rytoev, degspin, eps8, eps12, tpi, bohr_radius_angs
   use symm_base, only : t_rev_sym => t_rev
   use epic_tetra_mod, only : tetra_double_delta_weights, energy_grid_range
   use epic_blas_mod, only : zgemv
+  use epic_profile_mod, only : wall_time, prof_sym_time, prof_build_time, prof_contract_time
 #ifdef _OPENMP
   use omp_lib, only : omp_get_max_threads
 #endif
@@ -273,6 +293,8 @@ program epic
   integer :: nwin_old, nmodes_old, kkmin, kkmax
   logical :: overhw, use_ext_eig
   integer :: ios, nk_ext, nbnd_ext, ik_ext
+  integer :: ext_nbucket
+  integer, allocatable :: ext_head(:), ext_next(:)
   character(len=256) :: fni, prefix, job, fmt, eigfile
   character(len=32) :: s1, s2, s3, s4, s5
   character(len=64) :: env_buf
@@ -281,6 +303,7 @@ program epic
   integer :: env_status, env_ios
   logical :: epic_use_blas, epic_verbose
   integer :: mpi_rank, mpi_size, mpi_ierr, nreduce
+  real(dp) :: prof_t0, prof_t1, prof_hash_total, prof_match_total
 
   real(dp), allocatable :: gavg(:,:,:,:)
   real(dp), allocatable :: gavg_lr(:,:,:,:)
@@ -313,6 +336,9 @@ program epic
   complex(dp), allocatable :: el_ph_mat(:,:,:,:)
   complex(dp), allocatable :: el_ph_abs(:,:,:,:,:)
   complex(dp), allocatable :: el_ph_sum(:,:)
+  integer(8), allocatable :: q_load(:)
+  integer :: q_owner
+  integer(8) :: q_cost
 
 #ifdef __MPI
   call MPI_INIT(mpi_ierr)
@@ -322,6 +348,8 @@ program epic
   mpi_rank = 0
   mpi_size = 1
 #endif
+  prof_hash_total = 0.0_dp
+  prof_match_total = 0.0_dp
   epic_max_mem_mb = 1024
   epic_use_blas = .true.
   epic_verbose = .false.
@@ -488,7 +516,14 @@ program epic
       write(6, '("    external eigenvalues: ", a, " nk = ", i8, " nbnd = ", i8)') &
           trim(eigfile), nk_ext, nbnd_ext
     end if
+    ! Build a wrapped-crystal-coordinate hash once per rank; the matching
+    ! below is called for every irreducible q block and k point.
+    prof_t0 = wall_time()
+    call build_ext_eig_hash(xk_ext, nk_ext, ext_head, ext_next, ext_nbucket)
+    prof_t1 = wall_time()
+    prof_hash_total = prof_t1 - prof_t0
   endif
+  prof_match_total = 0.0_dp
 
   if (nspin .eq. 1) then
     wspin = 1.0d0 / degspin
@@ -534,6 +569,8 @@ program epic
   degrid(:,:,:) = degrid(:,:,:) / rytoev
 
   allocate(x_q(3, nqs))
+  allocate(q_load(mpi_size))
+  q_load = 0
   allocate(wq(nqs))
   if (.not. allocated(w2)) allocate(w2(nmodes))
   if (.not. allocated(invw2)) allocate(invw2(nmodes))
@@ -575,10 +612,17 @@ program epic
     invq2 = tpiba*tpiba*(xq(1)*xq(1)+xq(2)*xq(2)+xq(3)*xq(3))
     if (invq2 > eps8) invq2 = bohr_radius_angs*bohr_radius_angs / invq2
     read(uni) nsymq, irotmq, ii, ii, nkstot, nksqtot
-    ! Distribute the q blocks over MPI ranks.  All ranks stay synchronized
-    ! on the unformatted stream; non-owners advance past the remaining 31
-    ! records of the q block without reading/allocating its large payload.
-    if (mod(iq - 1, mpi_size) /= mpi_rank) then
+    ! Distribute the q blocks over MPI ranks using deterministic online
+    ! greedy scheduling.  All ranks see the same q header and maintain the
+    ! same accumulated nksqtot load vector, so they independently agree on
+    ! the owner before any payload is read.  Non-owners advance past the
+    ! remaining 31 records without allocating the large q payload.  This
+    ! improves q-size imbalance over static round-robin on irregular small-q
+    ! grids without a second pass over epa.k.
+    q_cost = int(nksqtot, 8)
+    q_owner = int(minloc(q_load, dim=1)) - 1
+    q_load(q_owner + 1) = q_load(q_owner + 1) + q_cost
+    if (q_owner /= mpi_rank) then
       do ii = 1, 31
         read(uni)
       end do
@@ -634,22 +678,10 @@ program epic
       ! writes all symmetry-star equivalents (and all bands) so that the
       ! exact k and k+q points below are present even when symmetry was used
       ! in the NSCF run.  Comparison is modulo reciprocal lattice vectors.
+      prof_t0 = wall_time()
       do ik = 1, nkstot
-        ik_ext = 0
-        do jj = 1, nk_ext
-          dx = xk(1,ik) - xk_ext(1,jj)
-          dx = dx - nint(dx)
-          if (abs(dx) > 1.0d-5) cycle
-          dx = xk(2,ik) - xk_ext(2,jj)
-          dx = dx - nint(dx)
-          if (abs(dx) > 1.0d-5) cycle
-          dx = xk(3,ik) - xk_ext(3,jj)
-          dx = dx - nint(dx)
-          if (abs(dx) <= 1.0d-5) then
-            ik_ext = jj
-            exit
-          endif
-        enddo
+        call find_ext_eig(xk(:, ik), xk_ext, nk_ext, ext_head, &
+            ext_next, ext_nbucket, ik_ext)
         if (ik_ext == 0) then
           write(0, '("external eigenvalue file does not contain k point ", 3f12.6)') &
               xk(:, ik)
@@ -657,6 +689,8 @@ program epic
         endif
         et(1:nbnd, ik) = et_ext(1:nbnd, ik_ext) / rytoev
       enddo
+      prof_t1 = wall_time()
+      prof_match_total = prof_match_total + prof_t1 - prof_t0
     endif
     read(uni) (ikks(ii), ii = 1, nksqtot)
     read(uni) (ikqs(ii), ii = 1, nksqtot)
@@ -893,6 +927,12 @@ program epic
   close(uno, status = 'keep')
   endif ! mpi_rank == 0
 
+  if (mpi_rank == 0 .and. epic_verbose) then
+    write(6, '("    profile: external hash = ",f10.4," s, external match = ",f10.4," s, gaussian build = ",f10.4," s, host contraction = ",f10.4," s, symmetry block = ",f10.4," s")') &
+        prof_hash_total, prof_match_total, prof_build_time, prof_contract_time, prof_sym_time
+  end if
+
+  if (allocated(q_load)) deallocate(q_load)
   deallocate(x_q)
   deallocate(wq)
   deallocate(w2)
@@ -937,6 +977,7 @@ contains
     complex(dp), allocatable :: wcol(:)
     complex(dp), allocatable :: el_ph_sum_t(:,:)
     real(dp), allocatable :: vtmp1_blk(:,:), lr_blk(:,:)
+    real(dp) :: t_sym0, t_sym1, t_build0, t_build1, t_contract0, t_contract1
 
     ne_win = ne(ii_win)
     nsub = nsubbnd(ii_win)
@@ -986,6 +1027,12 @@ contains
 
     weight0_l = wq(iq_win) * wspin
 
+    ! Keep el_ph_mat resident on the device for the whole q/window call and
+    ! reuse the chunk buffer.  Only the small el_ph_abs chunk is copied back
+    ! to the host for the BLAS contraction; the full matrix is not copied
+    ! once per k-chunk/jj-block as in the initial OpenACC path.
+    !$acc data copyin(el_ph_mat,bpair) create(el_ph_abs_chunk)
+
     do jj0 = 1, ne_win, nb_jj
       jj_end = min(jj0 + nb_jj - 1, ne_win)
       nb_cur = jj_end - jj0 + 1
@@ -999,7 +1046,7 @@ contains
         ncols_k = ncols_per_k * nkc
 
         ! Build el_ph_abs for this contiguous k chunk only.
-        !$acc data copyin(el_ph_mat,bpair) copyout(el_ph_abs_chunk)
+        t_build0 = wall_time()
         !$acc parallel loop collapse(3) present(el_ph_mat,el_ph_abs_chunk,bpair) &
         !$acc   private(ibnd,jbnd,ik)
         do jpert = 1, nmodes
@@ -1020,12 +1067,15 @@ contains
             end do
           end do
         end do
-        !$acc end data
+        !$acc update host(el_ph_abs_chunk)
+        t_build1 = wall_time()
+        prof_build_time = prof_build_time + (t_build1 - t_build0)
 
         ! Accumulate all (jj,kk) pairs for this k chunk.  Different jj rows
         ! are disjoint, so each thread writes only its own sum_blk/vtmp1/lr
         ! slices.  The k-chunk accumulation order is sequential, preserving
         ! the reference summation order across chunks.
+        t_contract0 = wall_time()
         !$omp parallel default(shared) &
         !$omp private(jj_local, jj_glob, kk, kk_lo, kk_hi, ikc, ik, ikk, ikq, &
         !$omp         isub, jsub, ipert, jpert, weight, weight1, weight2, &
@@ -1091,10 +1141,13 @@ contains
         !$omp end do
         if (allocated(wcol)) deallocate(wcol)
         !$omp end parallel
+        t_contract1 = wall_time()
+        prof_contract_time = prof_contract_time + (t_contract1 - t_contract0)
       end do ! k chunks
 
       ! Symmetrize and contract each pair once after all k chunks have been
       ! accumulated, parallelized over the independent (jj,kk) pairs.
+      t_sym0 = wall_time()
       !$omp parallel default(shared) &
       !$omp private(jj_local, jj_glob, kk, kk_lo, kk_hi, ll, mu, vu, &
       !$omp         vtmp1_l, el_ph_lr_l, factor_l, gbuf_l, el_ph_sum_t)
@@ -1141,8 +1194,11 @@ contains
       !$omp end do
       deallocate(el_ph_sum_t)
       !$omp end parallel
+      t_sym1 = wall_time()
+      prof_sym_time = prof_sym_time + (t_sym1 - t_sym0)
     end do ! jj blocks
 
+    !$acc end data
     deallocate(el_ph_abs_chunk)
     deallocate(sum_blk)
     deallocate(vtmp1_blk)
@@ -1183,6 +1239,90 @@ contains
     enddo
     close(77)
   end subroutine read_external_eig
+
+  subroutine ext_wrapped_key(k, key)
+    real(dp), intent(in) :: k(3)
+    integer, intent(out) :: key(3)
+    integer :: i
+    do i = 1, 3
+      ! Quantize wrapped crystal coordinates to 1e-5 for a bucket key.  The
+      ! lookup validates the actual wrapped distance and falls back to a
+      ! linear scan if a coordinate lies on a quantization boundary.
+      key(i) = mod(nint(modulo(k(i), 1.0_dp) * 100000.0_dp), 100000)
+    end do
+  end subroutine ext_wrapped_key
+
+  subroutine build_ext_eig_hash(xk_ext, nk, head, nxt, nbuckets)
+    real(dp), intent(in) :: xk_ext(3, nk)
+    integer, intent(in) :: nk
+    integer, allocatable, intent(out) :: head(:), nxt(:)
+    integer, intent(out) :: nbuckets
+    integer :: i, b, key(3)
+    integer(8) :: h
+    nbuckets = max(1, 2 * nk)
+    allocate(head(nbuckets), nxt(nk))
+    head = 0
+    nxt = 0
+    do i = nk, 1, -1
+      call ext_wrapped_key(xk_ext(:, i), key)
+      h = mod(int(key(1), 8) * int(73856093, 8) + &
+              int(key(2), 8) * int(19349663, 8) + &
+              int(key(3), 8) * int(83492791, 8), int(nbuckets, 8))
+      b = int(h) + 1
+      nxt(i) = head(b)
+      head(b) = i
+    end do
+  end subroutine build_ext_eig_hash
+
+  subroutine find_ext_eig(k, xk_ext, nk, head, nxt, nbuckets, idx)
+    real(dp), intent(in) :: k(3), xk_ext(3, nk)
+    integer, intent(in) :: nk, head(:), nxt(:), nbuckets
+    integer, intent(out) :: idx
+    integer :: j, b, key(3)
+    integer(8) :: h
+    real(dp) :: dx
+    idx = 0
+    call ext_wrapped_key(k, key)
+    h = mod(int(key(1), 8) * int(73856093, 8) + &
+            int(key(2), 8) * int(19349663, 8) + &
+            int(key(3), 8) * int(83492791, 8), int(nbuckets, 8))
+    b = int(h) + 1
+    j = head(b)
+    do while (j /= 0)
+      dx = k(1) - xk_ext(1, j)
+      dx = dx - nint(dx)
+      if (abs(dx) <= 1.0d-5) then
+        dx = k(2) - xk_ext(2, j)
+        dx = dx - nint(dx)
+        if (abs(dx) <= 1.0d-5) then
+          dx = k(3) - xk_ext(3, j)
+          dx = dx - nint(dx)
+          if (abs(dx) <= 1.0d-5) then
+            idx = j
+            return
+          end if
+        end if
+      end if
+      j = nxt(j)
+    end do
+    ! Boundary fallback: preserve the exact wrapped-distance semantics of the
+    ! former linear scan if quantization put a near-boundary point in another
+    ! bucket.
+    do j = 1, nk
+      dx = k(1) - xk_ext(1, j)
+      dx = dx - nint(dx)
+      if (abs(dx) > 1.0d-5) cycle
+      dx = k(2) - xk_ext(2, j)
+      dx = dx - nint(dx)
+      if (abs(dx) > 1.0d-5) cycle
+      dx = k(3) - xk_ext(3, j)
+      dx = dx - nint(dx)
+      if (abs(dx) <= 1.0d-5) then
+        idx = j
+        return
+      end if
+    end do
+  end subroutine find_ext_eig
 
   ! tetra_scatter_window: linear tetrahedron integration of the electronic
   ! double-delta for one q point and one valence/conduction energy window.

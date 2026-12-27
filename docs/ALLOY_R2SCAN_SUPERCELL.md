@@ -1181,8 +1181,45 @@ SOC-on x=0 case required `diagonalization='cg'` after the initial
 Davidson run failed at q_5; the failed log is retained as
 `ph.elph.david_fail.out`.  This remains an FR-LDA SOC transfer to the
 r2SCAN/LDA baseline, not a direct noncollinear r2SCAN+SOC production run.
-Outputs: `/home/wug/SiGe_mobility/soc_selfconsistent_q8/` (`RESULTS.md`,
-`summary/q8_soc_corrected.csv/json`).
+ Outputs: `/home/wug/SiGe_mobility/soc_selfconsistent_q8/` (`RESULTS.md`,
+ `summary/q8_soc_corrected.csv/json`).
+
+### 6.18 High-Ge 64-atom unstrained alloy dV anchors (2026-12-26)
+
+The remaining high-Ge 64-atom unstrained fixed-ion HGH-r2SCAN supercells
+were completed for `x_Ge=0.50,0.70,0.85` with the same 2x2x2 k mesh and
+80/320 Ry cutoffs.  Raw `dV_h` values are 0.68635, 0.67323, and 0.66327 eV,
+respectively; the x=0.50 value agrees with the earlier 16-atom pilot
+(0.68980 eV) to 0.0035 eV.  Combined with the low-x 64-atom points, the
+recommended `r2scan-raw` hole dV parameterization is now piecewise:
+`x<=0.30` keeps the existing quadratic fit, while `x>0.30` uses
+`0.20130368 x^2 - 0.34248702 x + 0.81052670 eV` fitted to x=0.30,0.50,0.70,0.85
+ (RMSE 0.0027 eV).  `tau.epic.x` implements this branch and prints a
+ diagnostic when it is active.  The high-Ge x=0.50 64-atom +/-1% strained
+ cells were also completed: raw dV changes from 0.68397 eV (+1%) to
+ 0.70915 eV (-1%), giving a raw strain slope of -1.2590 eV per unit in-plane
+ strain (aligned slope -1.9345 eV).  Using the low-x 64-atom raw strain-pilot
+ scaling provisionally gives `U0(x=0.50)=2.0215 eV` and
+ `alpha_U=dln(U)/d(eps)=-1.834`; the 16-atom x=0.50 pilot slope differs by
+ only 2.1%.  Full 64-atom x=0.70 and x=0.85 strained cells were then
+ completed: raw slopes -1.2750 and -1.2118 eV per strain (aligned slopes
+ -1.9184 and -2.0019 eV per strain), giving provisional `alpha_U=-1.8938/
+ -1.8270` and `U0=1.9829/1.9536 eV`.  The 16-atom x=0.70/0.85 pilots
+ (-1.2469/-1.2102 eV per strain) agree with the full 64-atom results after
+ the x=0.50 64/16 slope-ratio scaling (1.02081) to 0.16% and 1.9%,
+ respectively.  High-Ge electron L-valley alloy channels remain outside the
+ current 6-Delta M-A/F model.
+ Outputs: `/home/wug/SiGe_mobility/alloy_r2scan/high_x_64/`
+ (`RESULTS.md`, `high_x_64_summary.json`, `high_x_64_fit.json`) and
+ `/home/wug/SiGe_mobility/alloy_r2scan/high_x_64_strain/`
+ (`RESULTS.md`, `x050_strain_summary.json`, `x070_strain_summary.json`,
+ `x085_strain_summary.json`, `x050_strain_analysis.json`,
+ `high_x_strain_trend_summary.json`, `HIGH_X_BOUNDS.md`).  The boundary
+ register records what is computed (hole dV/U strain and full-range static
+ bands), what is only an explicit bounded approximation (endpoints, elastic
+ D001 ratio, coarse mass derivatives, published electron alloy), and which
+ new calculations are required for high-x L-valley alloy, nonparabolicities,
+ Gamma transport, phonons/intervalley, SOC, and relaxed high-x C11/C12.
 
 ## 7. References
 

@@ -242,6 +242,36 @@ the condensed sequence is:
   [`docs/AUDIT.md`](docs/AUDIT.md) for synthetic validation/performance
   measurements and remaining I/O and memory-layout bottlenecks.
 
+### Local follow-up (2026-12-26 working tree)
+
+- External `.epa.eig` matching now builds a wrapped-crystal-coordinate hash
+  once per rank (`build_ext_eig_hash`/`find_ext_eig`) with the original
+  first-duplicate and wrapped-distance semantics; the old linear scan is kept
+  only as a boundary fallback. This removes the O(nq*nk*nk_ext) scan.
+- The Gaussian OpenACC path copies `el_ph_mat`/`bpair` once per q/window
+  (`!$acc data copyin ... create(el_ph_abs_chunk)`) and reuses the chunk
+  device buffer with `update host`; the full matrix is no longer transferred
+  for every k-chunk/jj-block.
+- MPI q assignment uses deterministic online greedy scheduling by
+  `nksqtot`: all ranks read the same q header and agree on the least-loaded
+  owner before reading payload. For the real x=0 q8 production case
+  (`vca000.epa.k`, 143 MB, 29 q blocks, sum `nkstot=45,700`) measured at
+  `OMP_NUM_THREADS=1`, `EPIC_USE_BLAS=1`:
+  - round-robin MPI4: 95.06 s;
+  - greedy MPI4: 85.08 s (~10.5% faster);
+  - OpenMP4 single rank: 56.30 s;
+  - OpenMP4 single rank with `EPIC_VERBOSE=1` breakdown: external hash
+    0.0001 s, external match 0.0077 s, Gaussian build 0.1300 s, host
+    contraction 54.9429 s, symmetry block 1.0349 s (total 59.05 s).
+- `EPIC_VERBOSE=1` now also prints the external-match, Gaussian-build,
+  host-contraction, and symmetry-block timings; all measured output files
+  matched the pre-change q8 production baseline exactly.
+- `tau.epic.x` `r2scan-raw`/`r2scan`/`r2scan-relaxed` hole dV now uses a
+  piecewise high-x branch for `x>0.30`: low-x coefficients remain unchanged,
+  while `x>0.30` uses the unstrained 64-atom high-Ge fit
+  `dV_h(x)=0.20130368 x^2 - 0.34248702 x + 0.81052670 eV` (x=0.30/0.50/0.70/
+  0.85 points; raw RMSE 0.0027 eV).
+
 ## Validation and limitations
 
 - The official Si benchmark was used to validate converter symmetry/energy
