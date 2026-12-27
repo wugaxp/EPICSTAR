@@ -16,6 +16,7 @@ are documented in
 ## Files added by the port
 
 - `src/qe8-overlay/PHonon/PH/epic.f90`
+- `src/qe8-overlay/PHonon/PH/epic_gpu_sparse.cu`
 - `src/qe8-overlay/PHonon/PH/frohlich.f90`
 - `src/qe8-overlay/PHonon/PH/tau.epic.f90`
 - `src/qe8-overlay/PHonon/PH/Makefile.patch`
@@ -26,8 +27,10 @@ are documented in
 
 The QE overlay adds `epic.x`, `tau.epic.x`, and `frohlich.x` targets to
 `PHonon/PH`, allows `electron_phonon='epa'` with fixed occupations in
-`phq_readin.f90`, and carries the `cublas_v2` dependency fix needed by the
-CUDA 13.4/NVFortran build.
+`phq_readin.f90`, and carries the CUDA dependency/makedeps fixes needed by
+the CUDA/NVFortran build. The sparse GPU contraction helper
+`epic_gpu_sparse.cu` is compiled only when `DFLAGS` contains `-D__CUDA`;
+CPU builds do not link it.
 
 ## Apply overlay and build
 
@@ -42,7 +45,7 @@ cd /path/to/EPICSTAR-fork
 Or manually from the fork root:
 
 ```bash
-cp src/qe8-overlay/PHonon/PH/{epic.f90,frohlich.f90,tau.epic.f90} /path/to/dm_qe/PHonon/PH/
+cp src/qe8-overlay/PHonon/PH/{epic.f90,epic_gpu_sparse.cu,frohlich.f90,tau.epic.f90} /path/to/dm_qe/PHonon/PH/
 patch -p1 -d /path/to/dm_qe < src/qe8-overlay/PHonon/PH/Makefile.patch
 patch -p1 -d /path/to/dm_qe < src/qe8-overlay/PHonon/PH/phq_readin.patch
 patch -p1 -d /path/to/dm_qe < src/qe8-overlay/install/makedeps.patch
@@ -60,6 +63,8 @@ cd /path/to/dm_qe
 make depend
 make -C PHonon/PH epic.x tau.epic.x frohlich.x ph.x
 ```
+
+For `-D__CUDA` builds the Makefile invokes `nvcc --gpu-architecture=sm_$(CUDA_ARCH)` and links the C++ runtime for `epic_gpu_sparse.cu`; ensure `nvcc` is on `PATH`. CPU-only builds skip that object automatically.
 
 `dm_qe`'s normal `make install` or copying `epic.x`, `tau.epic.x`,
 `frohlich.x`, and the rebuilt `ph.x` into `$PREFIX/bin` installs them
@@ -287,22 +292,29 @@ the condensed sequence is:
   (windows 1-4 and 5-8) this reduces the device transfer by 4x versus copying
   the full `el_ph_mat` twice; smoke and q8 outputs are bitwise identical to
   the previous host path.
-- **Optional cuBLAS GPU contraction.** `EPIC_USE_GPU_CONTRACT=1` enables an
-  OpenACC weight builder plus cuBLAS `zgemm` accumulation in the device
-  `sum_dev` array, avoiding host `zgemv` and the host weight copy. On the
-  x=0 q8 production input (`vca000`, 29 q blocks, `ndemax=32`, 8 bands),
-  GPU contraction produces output files bitwise identical to the host path.
-  Nsight Systems kernel breakdown (RTX 2060 SUPER): cuBLAS `zgemm` 23.37 s
-  (18.59 s + 4.78 s kernels), pair-reduction scan 7.46 s, dense weight-table
-  build 0.56 s; total contraction 30.44 s (wall 36.1 s). The GPU option is
-  opt-in, not default. The boundary is hardware FP64 throughput: the
-  GeForce RTX 2060 SUPER has 1:32 FP64:FP32 throughput (~0.22 TFLOP/s
-  FP64), while the dense complex product is FP64-bound (2.55 TFLOP over
-  all q/windows, so even at theoretical FP64 peak it needs >11 s). The host
-  direct-sparse path needs 1.13 s on this machine. A faster GPU attempt
-  would require a custom sparse FP64 kernel plus removing the dense
-  reduction scan, or a data-center GPU with full-rate FP64; FP32-only
-  contraction would require accuracy validation and is not enabled.
+- **Host-path and I/O optimizations.** `epa.k` is indexed through its
+  stream record markers once; the first pass reads only w2 records and
+  non-owner MPI ranks skip payloads without reading them. The host
+  Gaussian table is built directly with OpenMP in the narrow support around
+  each band energy unless GPU contraction is selected; `el_ph_win` packing
+  and `el_ph_abs_chunk` assembly are OpenMP-parallel. `symdyn_munu_fast`
+  handles `3*nat <= 24` (2-atom SiGe) with automatic arrays and explicit
+  loops instead of QE's per-pair heap allocation plus two `zgemm` calls.
+  Production q8/q11 wall times on feat2 (gfortran/OpenBLAS, T96) are
+  2.13/5.01 s versus 5.51/11.31 s before the fast-symmetry path.
+- **Sparse FP64 GPU contraction (replaces dense cuBLAS).**
+  `EPIC_USE_GPU_CONTRACT=1` builds `epic_gpu_sparse.cu` and runs one CUDA
+  block per active pair with a deterministic compacted shared-memory
+  nonzero list per 256-column tile; no dense weight matrix or reduction
+  scan is created. On RTX 2060 SUPER q8 contraction drops from 30.44 s
+  (dense cuBLAS) and 5.46 s (first sparse prototype) to 0.786 s (host
+  0.299 s, so consumer FP64 still favors host). On L40S it takes
+  0.145/0.856 s for q8/q11 versus host 0.292/1.669 s; end-to-end q11 is
+  4.32 s vs 6.87 s host, while q8 is near parity (2.64 vs 2.56 s). Output
+  matches the host path bitwise. The helper is compiled only for `-D__CUDA`
+  builds (`nvcc`, `sm_$(CUDA_ARCH)`, `-lstdc++`). Remaining GPU overhead is
+  per-q/window OpenACC data motion and host symmetry/I/O; persistent device
+  buffers or fusing the `el_ph_abs` product are the next steps.
 - **`tau.epic.x` memory reduction.** The transport distribution is fused
   into the conductivity/Seebeck/thermal moment loop; the full
   `tdf(3,3,nlines,nmu)` array is no longer allocated or read back. The
@@ -312,7 +324,7 @@ the condensed sequence is:
   outputs on the Si benchmark for `eph`, `crta`, `eph-alloy`, and a
   Frohlich `.froh` run. Remaining memory is `O(nlines*nmu)` for `fe`,
   `feminusone`, `neg_dfde`, and `tau`; I/O and per-mu streaming are still
-  serial/unimplemented boundaries (see `docs/AUDIT.md` section 3.3).
+  serial/unimplemented boundaries (see `docs/AUDIT.md` section 3.4).
 
 ## Validation and limitations
 

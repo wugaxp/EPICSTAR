@@ -379,36 +379,46 @@ References:
 
 ### 3.1 Implemented in this revision
 
-- **`epic.x` Gaussian reduction (memory-bounded BLAS/OpenMP kernel).**
-  `gaussian_scatter_window` now builds `el_ph_abs` in k-point chunks and
-  accumulates independent energy-pair `(jj,kk)` blocks instead of keeping
-  the full 5-D table plus all pair sums at once. The tuple
-  `(nkchunk, nb_jj)` is chosen from `EPIC_MAX_MEM_MB` (default `1024`,
-  workspace estimate including per-thread weight vectors; `EPIC_VERBOSE=1`
-  logs the choices). The default `EPIC_USE_BLAS=0` uses the direct sparse
-  update, which skips zero Gaussian weights; `EPIC_USE_BLAS=1` selects the
-  dense host BLAS `zgemv` contraction. Independent rows/pairs are
-  OpenMP-parallel. On the q8 x=0 production input with 48 host threads,
-  direct sparse contraction is 1.13 s (wall 4.66 s) versus 6.87 s (wall
-  11.0 s) for `EPIC_USE_BLAS=1`; x=0.30 gives 1.05 s versus 6.34 s, with
-  byte-identical outputs. Each `(jj,kk)` still calls `symdyn_munu_new` once
-  after all k chunks. The active window bands are packed into `el_ph_win`
-  before OpenACC copy; the q8 Si 8-band test transfers 4x fewer band-window
-  elements and reproduces the previous host output bitwise.
-- **`epic.x` optional cuBLAS GPU contraction.** `EPIC_USE_GPU_CONTRACT=1`
-  builds batched complex weight columns on the device (OpenACC
-  `collapse(4)` over pair/k/subband indices) and accumulates
-  `A(mmat,ncols_k)*W(ncols_k,nbp)` into a device pair accumulator with
-  `cublasZgemm`; the host no longer transfers a dense weight matrix. On the
-  q8 x=0 production input the GPU path is bitwise identical to the host
-  path. Nsight Systems shows cuBLAS `zgemm` 23.37 s, pair-reduction scan
-  7.46 s, and dense weight-table build 0.56 s (contraction 30.44 s, wall
-  36.1 s). The hardware boundary is the GeForce RTX 2060 SUPER's 1:32
-  FP64:FP32 ratio (~0.22 TFLOP/s FP64): the dense complex128 product is
-  2.55 TFLOP over all q/windows and needs >11 s even at theoretical FP64
-  peak, while host direct-sparse needs 1.13 s. GPU improvement would need a
-  custom sparse FP64 kernel (also removing the dense reduction scan) or a
-  full-rate FP64 data-center GPU; FP32 contraction is not accuracy-validated.
+- **`epic.x` Gaussian reduction (memory-bounded sparse/OpenMP kernel).**
+  `gaussian_scatter_window` builds `el_ph_abs` in k-point chunks and
+  accumulates independent energy-pair `(jj,kk)` blocks. The tuple
+  `(nkchunk, nb_jj)` comes from `EPIC_MAX_MEM_MB` (default `1024`;
+  `EPIC_VERBOSE=1` logs it). The default `EPIC_USE_BLAS=0` applies only
+  nonzero Gaussian weights directly to the output; `EPIC_USE_BLAS=1`
+  selects the dense host `zgemv` reference. Independent rows/pairs are
+  OpenMP-parallel, and the active band slice `el_ph_win` scales as
+  `nsubbnd^2` rather than `nbnd^2`.
+  **Host-path changes:** the Gaussian table is built directly on the host
+  with OpenMP unless `gpu_contract` is active and fills only the narrow
+  support around each band energy; `el_ph_win` packing and
+  `el_ph_abs_chunk` assembly are OpenMP-parallel; `trntnsc` uses no
+  external `zcopy`; and `symdyn_munu_fast` handles `3*nat <= 24` (e.g. the
+  2-atom SiGe VCA cell) with explicit loops and automatic arrays, avoiding
+  the per-pair heap allocation and two `zgemm` calls in QE
+  `dyn_pattern_to_cart`/`compact_dyn`. Larger cells fall back to
+  `symdyn_munu_new`.
+- **`epic.x` indexed stream I/O.** `epa.k` is opened as an unformatted
+  stream and indexed once through its record markers
+  (`index_unformatted_stream`). The first pass reads only the 32-record q
+  block header/w2 offsets; the second pass seeks directly to owned q
+  blocks. Non-owner MPI ranks skip payload records without transferring
+  them. `.epa.eig` hashing is unchanged. Outputs remain identical to the
+  sequential-record baseline (up to the small-cell symmetry sum order
+  described in section 3.2).
+- **`epic.x` sparse FP64 GPU contraction.** `EPIC_USE_GPU_CONTRACT=1` now
+  selects `epic_gpu_sparse_contract` in `epic_gpu_sparse.cu`, replacing the
+  old dense cuBLAS GEMM. One CUDA block handles one active `(jj,kk)` pair;
+  each 256-column tile is compacted in deterministic column order to
+  shared nonzero `(col, weight)` lists, and one thread per symmetry row
+  accumulates only those nonzeros in host summation order. `vtmp1` and the
+  long-range scalar weight are accumulated in the same kernel, removing
+  the dense weight matrix and separate reduction scan. The helper is
+  compiled only when `DFLAGS` contains `-D__CUDA` (`nvcc
+  --gpu-architecture=sm_$(CUDA_ARCH)`, plus `-lstdc++` at link); CPU builds
+  do not reference it. On RTX 2060 SUPER the compact sparse kernel reduced
+  q8 contraction from 5.46 s (first sparse prototype) and 30.44 s (dense
+  cuBLAS) to 0.786 s, matching the host path. On L40S it takes
+  0.145/0.856 s for q8/q11 versus host 0.292/1.669 s at T96.
 - **`epic.x` MPI q distribution.** With the normal dm-qe `-D__MPI` build
   (`use mpi`), rank 0 reads the input controls from stdin and broadcasts
   them; irreducible q blocks are assigned round-robin. Non-owner ranks skip
@@ -436,7 +446,40 @@ References:
   (`fe`, `feminusone`, `neg_dfde`, `tau`) are still materialized per
   chemical potential scan.
 
-### 3.2 Synthetic validation and timing
+### 3.2 Production validation and timing (2026-12-27)
+
+Measured on two hosts with 2x AMD EPYC 9654 (384 hardware threads total,
+1.5 TB RAM) and two NVIDIA L40S GPUs (sm_89, driver 615.71.09), using the
+real q8 x=0 (`fr00`, 29 q blocks, 8 bands, 40 MB `epa.k`) and q11 x=0
+(`vca000`, 56 q blocks, 8 bands, 247 MB `epa.k`) production inputs:
+
+| Host / build / path | q8 wall (s) | q11 wall (s) | q8 contraction (s) | q11 contraction (s) | Output validation |
+|---|---:|---:|---:|---:|---|
+| feat2 CPU, before `symdyn_munu_fast` (T48) | 5.51 | 11.31 | 0.235 | 1.305 | F/invq2 exact |
+| feat2 CPU, final (T96) | 2.13 | 5.01 | 0.152 | 0.904 | F/invq2 exact; g2 q8 max 1.0e-9, q11 exact |
+| feat2 CPU, final (T48) | 2.21 | 5.61 | 0.231 | 1.440 | same |
+| feat1 host path (T96) | 2.56 | 6.87 | 0.292 | 1.669 | same |
+| feat1 GPU sparse path (T48/T96 best) | 2.64 (T48) | 4.32 (T96) | 0.145 | 0.856 | bitwise equal to feat1 host path |
+
+The pre-fast-symmetry row is the feat2 gfortran/OpenBLAS build after
+indexed I/O and host OpenMP table building but with the upstream
+`symdyn_munu_new` path; its q8/q11 symmetry blocks were 3.58/6.74 s.
+`symdyn_munu_fast` reduced those blocks to 0.07/0.12 s, giving the final
+2.1-2.6x end-to-end CPU improvement. On feat1 the GPU sparse path is 1.6x
+faster end-to-end on q11 and within 3% on q8; GPU contraction alone is 2.0x
+faster on q8 and 1.95x faster on q11 than the host direct-sparse
+contraction. On the local RTX 2060 SUPER (1:32 FP64:FP32), compact sparse
+GPU contraction is 0.786 s for q8 versus 0.299 s on the host, so the
+consumer-GPU FP64 boundary still favors the host.
+
+`g2` differs from the pre-fast-symmetry baseline only by the last printed
+digit on q8 (`max_abs = 1.0e-9`, `max_rel = 1.7e-8`, 0 entries above
+`1e-8` absolute) because the explicit small-matrix sums use the host loop
+order instead of QE's zgemm order; q11 is bitwise identical. `F` and
+`invq2` are bitwise identical on both grids. GPU sparse output is bitwise
+identical to the corresponding host-path output.
+
+### 3.3 Synthetic validation and timing
 
 The following measurements use a standalone gfortran/OpenMP/OpenBLAS harness
 with minimal QE stubs and a generated unformatted `epa.k`; they validate
@@ -466,30 +509,31 @@ For `frohlich.x`, the real QE `dyndiag` cost depends on the dm-qe build and
 system size; run the target GaAs/polar case with `OMP_NUM_THREADS=1` and
 `OMP_NUM_THREADS=<cores>` after building the overlay to measure speedup.
 
-### 3.3 Remaining bottlenecks and recommendations
+### 3.4 Remaining bottlenecks and recommendations
 
-1. **GPU contraction boundary.** The optional cuBLAS path is implemented,
-   device weight-builder offloaded, and validated bitwise against host
-   output, but on this machine's q8 input it is slower than host
-   direct-sparse (30.44 s vs 1.13 s contraction). Nsight Systems attributes
-   23.37 s to cuBLAS `zgemm`, 7.46 s to the reduction scan, and 0.56 s to
-   the dense weight-table build. The GeForce RTX 2060 SUPER has 1:32
-   FP64:FP32 throughput (~0.22 TFLOP/s FP64), so dense complex128 GEMM
-   (2.55 TFLOP total) needs at least ~11 s even at peak; this is a hardware
-   boundary, not just a kernel-tuning issue. Alternatives: (a) keep the
-   direct-sparse host path (default and currently fastest); (b) implement a
-   custom sparse FP64 GPU kernel and remove the dense reduction scan;
-   (c) use a data-center GPU with full-rate FP64; (d) validate mixed/FP32
-   precision before considering it. The tetrahedron branch still keeps the
-   full `el_ph_abs` table and is not GPU-accelerated.
-2. **`epic.x` remaining I/O.** The two-pass read of `epa.k` remains. External
-   `.epa.eig` lookup is now hashed per rank, and MPI q assignment is greedy
-   by `nksqtot`, but the large unformatted payload read is still serial per
-   rank and could be streamed or use pre-indexed record offsets.
-3. **Per-pair symmetry transform and Gaussian tables.** `symdyn_munu_new`
-   still runs on the host once per `(jj,kk)` pair, and `gauss_ee` is not
-   chunked/compressed into sparse lists; a practical Gaussian cutoff and
-   batched symmetry contraction are the next algorithmic opportunities.
+1. **GPU sparse kernel boundary and remaining overhead.** The compact sparse
+   FP64 kernel is useful and exact, but GPU acceleration is not universally
+   faster than the host path. On RTX 2060 SUPER (1:32 FP64:FP32,
+   ~0.22 TFLOP/s) it is slower than the T48 host path; on L40S it wins on
+   contraction (2x) and end-to-end q11 (1.6x), while q8 is nearly a tie
+   because per-q/window OpenACC allocation, packed-slice copies, and host
+   symmetry/I/O dominate after contraction falls below 0.15 s. Remaining
+   GPU opportunities: (a) persistent device buffers/custom CUDA launches to
+   remove per-q/window OpenACC data motion, (b) fusing the `el_ph_abs`
+   product with the sparse weight accumulation, and (c) full-rate FP64
+   hardware or validated mixed precision. The tetrahedron branch still
+   keeps the full `el_ph_abs` table and is not GPU-accelerated.
+2. **`epic.x` remaining I/O.** `.epa.k` is now indexed and only owned q
+   payloads are read, but each rank still performs serial stream reads and
+   seeks; native MPI-IO collective reads/pre-indexed offsets are the next
+   step for much larger files. Output `g2/F/invq2` is still formatted by
+   rank 0.
+3. **Per-pair symmetry and Gaussian tables.** `symdyn_munu_fast` removes the
+   small-cell BLAS/allocation overhead, and the host Gaussian table uses a
+   narrow support range, but symmetry still runs on the host once per active
+   `(jj,kk)` pair and large cells fall back to `symdyn_munu_new`/BLAS. The
+   host Gaussian table remains dense; per-band sparse intervals and batched
+   symmetry contraction are the next algorithmic opportunities.
 4. **`tau.epic.x` remaining memory/I/O.** The full `tdf` and duplicate
    `gavg_lr_*` tables are removed, but `fe`, `feminusone`, `neg_dfde`, and
    `tau` remain `O(nlines*nmu)` and are all held simultaneously.

@@ -27,9 +27,10 @@ if [[ ! -d "$QE_DIR/PHonon/PH" ]]; then
 fi
 
 cp -v "$OVERLAY/PHonon/PH/epic.f90" \
-      "$OVERLAY/PHonon/PH/frohlich.f90" \
-      "$OVERLAY/PHonon/PH/tau.epic.f90" \
-      "$QE_DIR/PHonon/PH/"
+     "$OVERLAY/PHonon/PH/frohlich.f90" \
+     "$OVERLAY/PHonon/PH/tau.epic.f90" \
+     "$OVERLAY/PHonon/PH/epic_gpu_sparse.cu" \
+     "$QE_DIR/PHonon/PH/"
 
 apply_patch() {
   local patch_file=$1

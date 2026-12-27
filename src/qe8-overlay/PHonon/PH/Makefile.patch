@@ -11,13 +11,24 @@ index b17c1765a..c24dd5b53 100644
  
  phlibs : libph.a
  
-@@ -238,6 +238,19 @@ epa.x : epa.o libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
+@@ -238,6 +238,30 @@ epa.x : epa.o libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
  	$(LD) $(LDFLAGS) -o $@ epa.o libph.a \
                   $(LRMODS) $(PWOBJS) $(QEMODS) $(QELIBS)
  	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
-+epic.x : epic.o libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
-+	$(LD) $(LDFLAGS) -o $@ epic.o libph.a \
-+                 $(LRMODS) $(PWOBJS) $(QEMODS) $(QELIBS)
++ifneq ($(filter -D__CUDA,$(DFLAGS)),)
++EPIC_GPU_OBJS = epic_gpu_sparse.o
++else
++EPIC_GPU_OBJS =
++endif
++EPIC_GPU_LIBS = $(if $(EPIC_GPU_OBJS),-lstdc++)
++
++NVCC ?= nvcc
++epic_gpu_sparse.o : epic_gpu_sparse.cu
++	$(NVCC) -O3 -c --gpu-architecture=sm_$(CUDA_ARCH) epic_gpu_sparse.cu -o $@
++
++epic.x : epic.o $(EPIC_GPU_OBJS) libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
++	$(LD) $(LDFLAGS) -o $@ epic.o $(EPIC_GPU_OBJS) libph.a \
++                 $(LRMODS) $(PWOBJS) $(QEMODS) $(QELIBS) $(EPIC_GPU_LIBS)
 +	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
 +
 +tau.epic.x : tau.epic.o

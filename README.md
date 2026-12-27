@@ -154,13 +154,19 @@ threads.
 Gaussian mode uses a memory-bounded k/jj-blocked reduction with direct
 sparse contraction by default (`EPIC_USE_BLAS=0`; `EPIC_USE_BLAS=1` selects
 dense BLAS `zgemv`), controlled by `EPIC_MAX_MEM_MB` and `EPIC_VERBOSE`,
-with OpenMP over independent energy rows/pairs. In the dm-qe MPI build the
-irreducible q blocks are distributed over MPI ranks with an input broadcast
-and `MPI_ALLREDUCE` of the accumulated tables; run `mpirun -np N epic.x <
-epic.in` (rank 0 writes the outputs). See [`docs/WORKFLOW.md`](docs/WORKFLOW.md)
-and [`docs/AUDIT.md`](docs/AUDIT.md) for the environment variables, hybrid
-OpenMP/MPI guidance, and measurements. `frohlich.x` and `tau.epic.x` use
-OpenMP on their independent loops; both remain single-process tools.
+with OpenMP over independent energy rows/pairs. `epa.k` is indexed through
+its record markers so only owned q payloads are read, and small-cell
+`symdyn_munu_fast` avoids per-pair QE BLAS allocations. The optional
+`EPIC_USE_GPU_CONTRACT=1` path is now a compact sparse FP64 CUDA kernel
+(`epic_gpu_sparse.cu`); on L40S q11 it beats the optimized host path
+end-to-end (4.32 vs 6.87 s at T96), while q8 is near parity. In the dm-qe
+MPI build the irreducible q blocks are distributed over MPI ranks with an
+input broadcast and `MPI_ALLREDUCE` of the accumulated tables; run `mpirun
+-np N epic.x < epic.in` (rank 0 writes the outputs). See
+[`docs/WORKFLOW.md`](docs/WORKFLOW.md) and [`docs/AUDIT.md`](docs/AUDIT.md)
+for the environment variables, hybrid OpenMP/MPI guidance, and
+measurements. `frohlich.x` and `tau.epic.x` use OpenMP on their independent
+loops; both remain single-process tools.
 
 #### `frohlich.x`
 

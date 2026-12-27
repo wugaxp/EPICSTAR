@@ -644,10 +644,20 @@ pair. It is memory-bounded and blocked over k points and energy rows:
 * `EPIC_USE_BLAS=0` (default) applies only nonzero Gaussian weights
   (direct sparse update; bitwise reference and fastest on production SiGe
   grids); `EPIC_USE_BLAS=1` selects dense host BLAS `zgemv`. The optional
-  `EPIC_USE_GPU_CONTRACT=1` path uses an OpenACC weight builder and cuBLAS
-  `zgemm`; it is opt-in because double-precision dense GEMM is
-  FP64-throughput-bound on consumer GPUs (RTX 2060 SUPER FP64:FP32 = 1:32;
-  see `README_DMQE.md` and `AUDIT.md`).
+  `EPIC_USE_GPU_CONTRACT=1` path uses the compact sparse FP64 CUDA kernel
+  in `epic_gpu_sparse.cu` (one block per active pair, shared nonzero lists,
+  no dense weight matrix/reduction scan). It is opt-in and hardware
+  dependent: on L40S q11 is faster than host (4.32 vs 6.87 s end-to-end at
+  T96) and q8 is near parity; on RTX 2060 SUPER the host path remains
+  faster. See `README_DMQE.md` and `AUDIT.md` for measurements.
+* `epa.k` is indexed once through its unformatted record markers; `.epa.eig`
+  is hashed once per rank. Host-table build uses OpenMP over the narrow
+  band-energy support, `el_ph_win` packing and `el_ph_abs` assembly are
+  OpenMP-parallel, and `symdyn_munu_fast` handles small cells
+  (`3*nat <= 24`). On the 2xEPYC 9654 / 384-thread CPU host, final q8/q11
+  wall times at T96 are 2.13/5.01 s, versus 5.51/11.31 s before the fast
+  symmetry path; `F`/`invq2` are bitwise identical and q8 `g2` differs only
+  at the `1e-9` print-rounding level (q11 is exact).
 * Gaussian mode is OpenMP-parallel over independent energy rows/pairs; with
   host BLAS use `OPENBLAS_NUM_THREADS=1` or `MKL_NUM_THREADS=1` (e.g.
   `OMP_NUM_THREADS=44` on this machine).

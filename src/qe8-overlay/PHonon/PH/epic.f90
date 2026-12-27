@@ -43,14 +43,17 @@
 !     calculation.  The legacy "average phonon frequency" record in the
 !     .epic.g2/.epic.invq2 headers is written in cm^-1 as the q-point
 !     average of sqrt(w2) per branch.
-!   * OpenACC directives (compiled by dm-qe with -acc) offload the
-!     electronic Gaussian table, the packed active-window band slice
-!     (el_ph_win), and the el_ph_abs table build.  symdyn_munu_new still
-!     runs on the host once per energy pair.  The optional
-!     EPIC_USE_GPU_CONTRACT=1 path additionally builds weight columns on
-!     the device and contracts them with cuBLAS zgemm into a device pair
-!     accumulator; it is opt-in because double-precision dense GEMM is
-!     FP64-throughput-bound on consumer GPUs (see README_DMQE.md / AUDIT.md).
+!   * OpenACC directives (compiled by dm-qe with -acc) offload the packed
+!     active-window band slice (el_ph_win), the electronic Gaussian table
+!     and the el_ph_abs build only on the optional EPIC_USE_GPU_CONTRACT=1
+!     path.  That path calls the compact sparse FP64 CUDA kernel in
+!     epic_gpu_sparse.cu (no dense weight matrix or cuBLAS GEMM); it is
+!     opt-in and hardware dependent (L40S gains on q11, consumer 1:32
+!     FP64 cards favor the host).  Host paths build the Gaussian table and
+!     contract with OpenMP; symdyn_munu_fast handles small cells
+!     (3*nat <= 24) while larger cells call the upstream symdyn_munu_new.
+!     epa.k is indexed through its stream record markers so only owned q
+!     payloads are read.  See README_DMQE.md / AUDIT.md for measurements.
 !   * Gaussian mode uses a memory-bounded k/jj-blocked reduction.  The
 !     temporary el_ph_abs chunk, accumulated pair matrices, and per-thread
 !     weight vectors are sized from EPIC_MAX_MEM_MB (default 1024 MB,
@@ -255,6 +258,100 @@ contains
   end function wall_time
 end module epic_profile_mod
 
+module epic_stream_mod
+  use kinds, only : dp
+  implicit none
+  private
+  public :: index_unformatted_stream
+contains
+  ! index_unformatted_stream: scan the 4-byte record markers of a Fortran
+  ! unformatted sequential file connected for stream access and return the
+  ! byte position of every record marker and payload length.  The real
+  ! epa.k records are far below 2 GB, so the standard 4-byte record markers
+  ! written by gfortran/nvfortran/pgfortran are used.  This lets EPIC skip
+  ! non-owner q payloads and read only the records it needs instead of
+  ! transferring every payload twice.
+  subroutine index_unformatted_stream(unit, rec_pos, rec_len, nrec, ierr)
+    integer, intent(in) :: unit
+    integer(kind=8), allocatable, intent(out) :: rec_pos(:), rec_len(:)
+    integer, intent(out) :: nrec, ierr
+    integer(kind=8) :: fsize, pos, lrec
+    integer(kind=4) :: len4, tail4
+    integer :: i
+
+    ierr = 0
+    nrec = 0
+    inquire(unit=unit, size=fsize, iostat=ierr)
+    if (ierr /= 0 .or. fsize <= 0_8) then
+      if (ierr == 0) ierr = 1
+      return
+    end if
+    ! First pass: count records and validate the stream ends on a record
+    ! boundary.  Only marker bytes are read, not payloads.
+    pos = 1_8
+    do while (pos <= fsize)
+      read(unit, pos=pos, iostat=ierr) len4
+      if (ierr /= 0 .or. len4 < 0) then
+        ierr = 1
+        return
+      end if
+      lrec = int(len4, 8)
+      if (pos + 8_8 + lrec - 1_8 > fsize) then
+        ierr = 2
+        return
+      end if
+      pos = pos + 8_8 + lrec
+      nrec = nrec + 1
+    end do
+    allocate(rec_pos(nrec), rec_len(nrec))
+    ! Second pass: store marker positions and lengths, checking the trailing
+    ! marker of each record against its leading marker.
+    pos = 1_8
+    do i = 1, nrec
+      read(unit, pos=pos, iostat=ierr) len4
+      if (ierr /= 0 .or. len4 < 0) then
+        ierr = 1
+        return
+      end if
+      rec_pos(i) = pos
+      rec_len(i) = int(len4, 8)
+      read(unit, pos=pos + 4_8 + rec_len(i), iostat=ierr) tail4
+      if (ierr /= 0 .or. tail4 /= len4) then
+        ierr = 1
+        return
+      end if
+      pos = pos + 8_8 + rec_len(i)
+    end do
+  end subroutine index_unformatted_stream
+end module epic_stream_mod
+
+#ifdef __CUDA
+module epic_gpu_bind_mod
+  use iso_c_binding
+  implicit none
+  interface
+    ! Sparse FP64 CUDA contraction in epic_gpu_sparse.cu.  Array dummies are
+    ! passed through !$acc host_data use_device so the C entry point receives
+    ! the OpenACC device addresses of the current chunk.
+    integer(c_int) function epic_gpu_sparse_contract( &
+        el_ph_abs, gauss_ee, wk, ikks, ikqs, pair_jj_list, pair_kk_list, &
+        sum_dev, vtmp1_dev, lr_dev, mmat, nmodes, nsub, nkstot, jjmax, &
+        nk0, nkchunk, jj0, ndemax, npairs_active, weight0) &
+        bind(c, name="epic_gpu_sparse_contract")
+      import :: c_int, c_double, c_double_complex
+      complex(c_double_complex), intent(in) :: el_ph_abs(*)
+      real(c_double), intent(in) :: gauss_ee(*), wk(*)
+      integer(c_int), intent(in) :: ikks(*), ikqs(*), pair_jj_list(*), pair_kk_list(*)
+      complex(c_double_complex), intent(inout) :: sum_dev(*)
+      real(c_double), intent(inout) :: vtmp1_dev(*), lr_dev(*)
+      integer(c_int), value :: mmat, nmodes, nsub, nkstot, jjmax
+      integer(c_int), value :: nk0, nkchunk, jj0, ndemax, npairs_active
+      real(c_double), value :: weight0
+    end function epic_gpu_sparse_contract
+  end interface
+end module epic_gpu_bind_mod
+#endif
+
 program epic
   use kinds, only : dp
   use constants, only : ry_to_cmm1, rytoev, degspin, eps8, eps12, tpi, bohr_radius_angs
@@ -262,15 +359,16 @@ program epic
   use epic_tetra_mod, only : tetra_double_delta_weights, energy_grid_range
   use epic_blas_mod, only : zgemv
   use epic_profile_mod, only : wall_time, prof_sym_time, prof_build_time, prof_contract_time
+  use epic_stream_mod, only : index_unformatted_stream
+#ifdef __CUDA
+  use epic_gpu_bind_mod, only : epic_gpu_sparse_contract
+#endif
 #ifdef _OPENMP
   use omp_lib, only : omp_get_max_threads
 #endif
   USE ktetra, only : tetra_type, tetra, ntetra, nntetra, wlsm, opt_tetra_init
 #ifdef __MPI
   use mpi
-#endif
-#ifdef __CUDA
-  use cublas_v2
 #endif
   implicit none
 
@@ -310,13 +408,14 @@ program epic
   integer :: epic_max_mem_mb, epic_use_blas_int, epic_threads
   integer :: env_status, env_ios
   logical :: epic_use_blas, epic_verbose
-  logical :: gpu_contract, cublas_ready
-  integer :: cublas_istat
-#ifdef __CUDA
-  type(cublasHandle) :: hblas
-#endif
+  logical :: gpu_contract
   integer :: mpi_rank, mpi_size, mpi_ierr, nreduce
   real(dp) :: prof_t0, prof_t1, prof_hash_total, prof_match_total
+  integer(kind=8), allocatable :: rec_pos(:), rec_len(:)
+  integer :: nrec_file, qrec_base
+  real(dp) :: eb_g, half_g
+  integer :: jlo_g, jhi_g
+  integer :: gpu_status
 
   real(dp), allocatable :: gavg(:,:,:,:)
   real(dp), allocatable :: gavg_lr(:,:,:,:)
@@ -368,8 +467,6 @@ program epic
   epic_use_blas = .false.
   epic_verbose = .false.
   gpu_contract = .false.
-  cublas_ready = .false.
-  cublas_istat = 0
   call get_environment_variable('EPIC_MAX_MEM_MB', env_buf, status=env_status)
   if (env_status == 0) then
     read(env_buf, *, iostat=env_ios) epic_use_blas_int
@@ -386,11 +483,9 @@ program epic
     if (env_ios == 0) epic_verbose = (epic_use_blas_int /= 0)
   end if
 #ifdef __CUDA
-  ! On CUDA builds the optional cuBLAS zgemm contraction is enabled with
-  ! EPIC_USE_GPU_CONTRACT=1.  It is opt-in because double-precision dense
-  ! complex GEMM is FP64-throughput-bound on consumer GPUs (RTX 2060
-  ! Super has 1:32 FP64:FP32) and is slower than the many-core host BLAS
-  ! path; cublasCreate failure also falls back to the host path.
+  ! Sparse FP64 CUDA contraction is opt-in with EPIC_USE_GPU_CONTRACT=1.
+  ! It builds only the nonzero Gaussian weights in shared memory and keeps
+  ! the host summation order; the default remains host direct-sparse.
   gpu_contract = .false.
   call get_environment_variable('EPIC_USE_GPU_CONTRACT', env_buf, status=env_status)
   if (env_status == 0) then
@@ -479,24 +574,31 @@ program epic
     write(0, '("Error: wrong job type")')
     stop 1
   endif
-  open(uni, file = fni, form = 'unformatted', status = 'old')
-  read(uni)
-  read(uni) ii, nat, ii, ii, nsym, ii, ii, &
+  ! Index the unformatted epa.k once through its stream record markers.
+  ! The first pass only needs the branch frequencies w2 (record 29 within
+  ! each 32-record q block); the q loop then seeks directly to owned q
+  ! blocks instead of walking every payload record twice.
+  open(uni, file = fni, form = 'unformatted', access = 'stream', &
+      status = 'old', action = 'read')
+  call index_unformatted_stream(uni, rec_pos, rec_len, nrec_file, ios)
+  if (ios /= 0 .or. nrec_file < 2) then
+    write(0, '("failed to index unformatted epa.k: ", a)') trim(fni)
+    stop 1
+  end if
+  read(uni, pos = rec_pos(2) + 4_8) ii, nat, ii, ii, nsym, ii, ii, &
       ii, nspin, nbnd, nmodes, nqs
+  if (nrec_file < 16 + 32*nqs) then
+    write(0, '("epa.k record count inconsistent with header: nrec=", i0, &
+        & ", expected at least ", i0)') nrec_file, 16 + 32*nqs
+    stop 1
+  end if
   allocate( w2(nmodes))
   allocate( wavg(nmodes))
   wavg = 0.d0
-  do ii = 1, 14
-    read(uni)
-  end do
   dEmax = 0.d0
   do iq = 1, nqs
-    do ii = 1, 29
-      read(uni)
-    end do
-    read(uni) (w2(ll), ll = 1, nmodes)
-    read(uni)
-    read(uni) 
+    qrec_base = 17 + 32*(iq - 1)
+    read(uni, pos = rec_pos(qrec_base + 29) + 4_8) (w2(ll), ll = 1, nmodes)
     do ll = 1, nmodes
       if (w2(ll) > 0.d0) then
         if (sqrt(w2(ll)) > dEmax) then
@@ -506,7 +608,6 @@ program epic
       end if
     end do
   end do
-  close(uni)
   ! Legacy header field expected by tau.epic (average phonon frequency in
   ! cm^-1); compute the branch-averaged value over the irreducible q points
   ! instead of writing a placeholder zero.
@@ -514,14 +615,13 @@ program epic
   dEmax = dEmax + 5.d0 * gtmp2 / rytoev
   allocate(lgamma_iq(nqs))
 
-  open(uni, file = fni, form = 'unformatted', status = 'old')
   if (mpi_rank == 0) write(6, '("Reading file ", a)') trim(fni)
-  read(uni) s1, s2, s3
+  read(uni, pos = rec_pos(1) + 4_8) s1, s2, s3
   if (mpi_rank == 0) then
     write(6, '("    title: ", a, ", date: ", a, ", time: ", a)') &
         trim(s1), trim(s2), trim(s3)
   end if
-  read(uni) ii, nat, ii, ii, ii, ii, ii, &
+  read(uni, pos = rec_pos(2) + 4_8) ii, nat, ii, ii, ii, ii, ii, &
       ii, nspin, nbnd, nmodes, nqs
   write(s1, '(i8)') nqs
   write(s2, '(i8)') nbnd
@@ -611,20 +711,14 @@ program epic
   allocate(rtau(3, 48, nat))
   allocate(u(nmodes, nmodes))
   allocate(el_ph_sum(nmodes, nmodes))
-  read(uni) nq1, nq2, nq3, nk1, nk2, nk3, k1, k2, k3
-  read(uni) time_reversal, ltmp, ltmp, ltmp, ltmp, ltmp, ltmp
-  read(uni) alat, volume, tpiba, tmp, tmp, tmp
-  read(uni)
-  read(uni)
-  read(uni)
-  read(uni) ((at(ii, jj), ii = 1, 3), jj = 1, 3)
-  read(uni) ((bg(ii, jj), ii = 1, 3), jj = 1, 3)
-  read(uni)
-  read(uni)
-  read(uni)
-  read(uni) ((x_q(ii, jj), ii = 1, 3), jj = 1, nqs)
-  read(uni) (wq(ii), ii = 1, nqs)
-  read(uni) (lgamma_iq(ii), ii = 1, nqs)
+  read(uni, pos = rec_pos(3) + 4_8) nq1, nq2, nq3, nk1, nk2, nk3, k1, k2, k3
+  read(uni, pos = rec_pos(4) + 4_8) time_reversal, ltmp, ltmp, ltmp, ltmp, ltmp, ltmp
+  read(uni, pos = rec_pos(5) + 4_8) alat, volume, tpiba, tmp, tmp, tmp
+  read(uni, pos = rec_pos(9) + 4_8) ((at(ii, jj), ii = 1, 3), jj = 1, 3)
+  read(uni, pos = rec_pos(10) + 4_8) ((bg(ii, jj), ii = 1, 3), jj = 1, 3)
+  read(uni, pos = rec_pos(14) + 4_8) ((x_q(ii, jj), ii = 1, 3), jj = 1, nqs)
+  read(uni, pos = rec_pos(15) + 4_8) (wq(ii), ii = 1, nqs)
+  read(uni, pos = rec_pos(16) + 4_8) (lgamma_iq(ii), ii = 1, nqs)
   call cryst_to_cart(nqs, x_q, bg, 1)
 
   gtmp1 = rytoev/ gtmp1 ! here gtmp1 means the Gaussian parameter for electron
@@ -641,23 +735,16 @@ program epic
     xq(:) = x_q(:, iq)
     invq2 = tpiba*tpiba*(xq(1)*xq(1)+xq(2)*xq(2)+xq(3)*xq(3))
     if (invq2 > eps8) invq2 = bohr_radius_angs*bohr_radius_angs / invq2
-    read(uni) nsymq, irotmq, ii, ii, nkstot, nksqtot
+    qrec_base = 17 + 32*(iq - 1)
+    read(uni, pos = rec_pos(qrec_base) + 4_8) nsymq, irotmq, ii, ii, nkstot, nksqtot
     ! Distribute the q blocks over MPI ranks using deterministic online
-    ! greedy scheduling.  All ranks see the same q header and maintain the
-    ! same accumulated nksqtot load vector, so they independently agree on
-    ! the owner before any payload is read.  Non-owners advance past the
-    ! remaining 31 records without allocating the large q payload.  This
-    ! improves q-size imbalance over static round-robin on irregular small-q
-    ! grids without a second pass over epa.k.
+    ! greedy scheduling.  All ranks read only the 24-byte q header and use
+    ! the stream record index to seek directly to owned payloads; non-owners
+    ! do not touch any of the remaining 31 records.
     q_cost = int(nksqtot, 8)
     q_owner = int(minloc(q_load, dim=1)) - 1
     q_load(q_owner + 1) = q_load(q_owner + 1) + q_cost
-    if (q_owner /= mpi_rank) then
-      do ii = 1, 31
-        read(uni)
-      end do
-      cycle
-    end if
+    if (q_owner /= mpi_rank) cycle
     if (mpi_rank == 0) then
       write(s1, '(i8)') iq
       write(s2, '(i8)') nkstot
@@ -674,35 +761,26 @@ program epic
     allocate(ikks(nksqtot))
     allocate(ikqs(nksqtot))
     allocate(el_ph_mat(nbnd, nbnd, nksqtot, nmodes))
-    read(uni) minus_q
-    read(uni)
-    read(uni)
-    read(uni) (((rtau(ii, jj, kk), ii = 1, 3), jj = 1, 48), kk = 1, nat)
-    read(uni)
-    read(uni)
-    read(uni) ((u(ii, jj), ii = 1, nmodes), jj = 1, nmodes)
-    read(uni)
-    read(uni)
-    read(uni)
-    read(uni)
-    read(uni) (((s(ii, jj, kk), ii = 1, 3), jj = 1, 3), kk = 1, 48)
-    read(uni) (invs(ii), ii = 1, 48)
-    read(uni)
-    read(uni)
-    read(uni)
-    read(uni)
-    read(uni) (t_rev(ii), ii = 1, 48)
+    read(uni, pos = rec_pos(qrec_base + 1) + 4_8) minus_q
+    read(uni, pos = rec_pos(qrec_base + 4) + 4_8) &
+        (((rtau(ii, jj, kk), ii = 1, 3), jj = 1, 48), kk = 1, nat)
+    read(uni, pos = rec_pos(qrec_base + 7) + 4_8) &
+        ((u(ii, jj), ii = 1, nmodes), jj = 1, nmodes)
+    read(uni, pos = rec_pos(qrec_base + 12) + 4_8) &
+        (((s(ii, jj, kk), ii = 1, 3), jj = 1, 3), kk = 1, 48)
+    read(uni, pos = rec_pos(qrec_base + 13) + 4_8) (invs(ii), ii = 1, 48)
+    read(uni, pos = rec_pos(qrec_base + 18) + 4_8) (t_rev(ii), ii = 1, 48)
     ! symdynph_gq_new reads time-reversal flags from symm_base, not from
     ! its argument list; propagate the values stored by ph.x so magnetic
     ! (t_rev=1) operations are symmetrized correctly.
     t_rev_sym(1:48) = t_rev(1:48)
-    read(uni) ((irt(ii, jj), ii = 1, 48), jj = 1, nat)
-    read(uni) ((xk(ii, jj), ii = 1, 3), jj = 1, nkstot)
-    read(uni) (wk(ii), ii = 1, nkstot)
-    read(uni) ((et(ii, jj), ii = 1, nbnd), jj = 1, nkstot)
-    read(uni)
-    read(uni)
-    read(uni)
+    read(uni, pos = rec_pos(qrec_base + 19) + 4_8) &
+        ((irt(ii, jj), ii = 1, 48), jj = 1, nat)
+    read(uni, pos = rec_pos(qrec_base + 20) + 4_8) &
+        ((xk(ii, jj), ii = 1, 3), jj = 1, nkstot)
+    read(uni, pos = rec_pos(qrec_base + 21) + 4_8) (wk(ii), ii = 1, nkstot)
+    read(uni, pos = rec_pos(qrec_base + 22) + 4_8) &
+        ((et(ii, jj), ii = 1, nbnd), jj = 1, nkstot)
     if (use_ext_eig) then
       ! Replace EPA eigenvalues with the dense-NSCF values.  The converter
       ! writes all symmetry-star equivalents (and all bands) so that the
@@ -722,12 +800,13 @@ program epic
       prof_t1 = wall_time()
       prof_match_total = prof_match_total + prof_t1 - prof_t0
     endif
-    read(uni) (ikks(ii), ii = 1, nksqtot)
-    read(uni) (ikqs(ii), ii = 1, nksqtot)
-    read(uni)
-    read(uni) (w2(ii), ii = 1, nmodes)
-    read(uni) ((dyn(ii, jj), ii = 1, nmodes), jj = 1, nmodes)
-    read(uni) ((((el_ph_mat(ii, jj, kk, ll), ii = 1, nbnd), &
+    read(uni, pos = rec_pos(qrec_base + 26) + 4_8) (ikks(ii), ii = 1, nksqtot)
+    read(uni, pos = rec_pos(qrec_base + 27) + 4_8) (ikqs(ii), ii = 1, nksqtot)
+    read(uni, pos = rec_pos(qrec_base + 29) + 4_8) (w2(ii), ii = 1, nmodes)
+    read(uni, pos = rec_pos(qrec_base + 30) + 4_8) &
+        ((dyn(ii, jj), ii = 1, nmodes), jj = 1, nmodes)
+    read(uni, pos = rec_pos(qrec_base + 31) + 4_8) &
+        ((((el_ph_mat(ii, jj, kk, ll), ii = 1, nbnd), &
         jj = 1, nbnd), kk = 1, nksqtot), ll = 1, nmodes)
     CALL cryst_to_cart (nkstot,xk,bg, 1)
     if (ijob .eq. 5 .and. use_tetra) then
@@ -797,23 +876,54 @@ program epic
           ! prepare look-up table for gaussian
           allocate(gauss_ee(nsubbnd(ii), nkstot,nemax+ndemax))
           gauss_ee = 0.d0
-          !$acc data copyin(et,egrid,bpair,de,nsubbnd) copyout(gauss_ee)
-          !$acc parallel loop collapse(2) present(et,egrid,gauss_ee) private(ibnd)
-          do jj = 1, nemax+ndemax
-            do ik = 1, nkstot ! including both k and k+q
-              !$acc loop seq
-              do isub = 1, nsubbnd(ii)
-                gauss_ee(isub,ik,jj) = 0.d0
-                ibnd = isub + bpair(1,ii) - 1
-                ! try to avoid underflow
-                if (abs((et(ibnd, ik) - egrid(jj, ii, 1))*gtmp1) < 10.d0 &
-                    & .and. (et(ibnd, ik) - egrid(1,ii,1))*de(ii) >= 0.d0) then
-                  gauss_ee(isub,ik,jj) = exp(sigma2 * (et(ibnd, ik) - egrid(jj, ii, 1))**2)
-                end if
+          ! On CUDA builds the optional GPU-contraction mode keeps the
+          ! Gaussian table on device; every host-contraction mode builds it
+          ! directly with OpenMP, avoiding a device round trip.
+          half_g = 10.0_dp / gtmp1
+#ifdef __CUDA
+          if (gpu_contract) then
+            !$acc data copyin(et,egrid,bpair,de,nsubbnd) copyout(gauss_ee)
+            !$acc parallel loop collapse(2) present(et,egrid,gauss_ee) private(ibnd)
+            do jj = 1, nemax+ndemax
+              do ik = 1, nkstot ! including both k and k+q
+                !$acc loop seq
+                do isub = 1, nsubbnd(ii)
+                  gauss_ee(isub,ik,jj) = 0.d0
+                  ibnd = isub + bpair(1,ii) - 1
+                  if (abs((et(ibnd, ik) - egrid(jj, ii, 1))*gtmp1) < 10.d0 &
+                      & .and. (et(ibnd, ik) - egrid(1,ii,1))*de(ii) >= 0.d0) then
+                    gauss_ee(isub,ik,jj) = exp(sigma2 * (et(ibnd, ik) - egrid(jj, ii, 1))**2)
+                  end if
+                end do
               end do
             end do
-          end do
-          !$acc end data
+            !$acc end data
+          else
+#endif
+            ! Loop over band energies and fill only the narrow Gaussian
+            ! support around each eigenvalue; this replaces the previous
+            ! O(nk*nemax) scalar scan of the whole grid, and the remaining
+            ! entries stay zero from gauss_ee = 0 above.
+            !$omp parallel do collapse(2) &
+            !$omp   private(ibnd, eb_g, jlo_g, jhi_g, jj)
+            do ik = 1, nkstot ! including both k and k+q
+              do isub = 1, nsubbnd(ii)
+                ibnd = isub + bpair(1,ii) - 1
+                eb_g = et(ibnd, ik)
+                if ((eb_g - egrid(1,ii,1))*de(ii) < 0.d0) cycle
+                call energy_grid_range(egrid(1,ii,1), de(ii)/rytoev, nemax+ndemax, &
+                    eb_g - half_g, eb_g + half_g, jlo_g, jhi_g)
+                do jj = jlo_g, jhi_g
+                  if (abs((eb_g - egrid(jj, ii, 1))*gtmp1) < 10.0_dp) then
+                    gauss_ee(isub,ik,jj) = exp(sigma2 * (eb_g - egrid(jj, ii, 1))**2)
+                  end if
+                end do
+              end do
+            end do
+            !$omp end parallel do
+#ifdef __CUDA
+          end if
+#endif
         end if
         gauss_ep = 0.d0
         do kk = 1, 2*ndemax-1
@@ -830,6 +940,7 @@ program epic
         ! required by other windows, but only nsub^2*nk*nmodes elements are
         ! transferred to the device for this window.
         allocate(el_ph_win(nsubbnd(ii), nsubbnd(ii), nksqtot, nmodes))
+        !$omp parallel do collapse(2) private(isub, jsub, ibnd, jbnd)
         do ll = 1, nmodes
           do ik = 1, nksqtot
             do isub = 1, nsubbnd(ii)
@@ -841,6 +952,7 @@ program epic
             enddo
           enddo
         enddo
+        !$omp end parallel do
         ! Gaussian mode uses a memory-bounded, BLAS-based helper; the
         ! tetrahedron path keeps the full k table because tetrahedra
         ! address arbitrary vertices.  Both paths are OpenMP-safe.
@@ -973,8 +1085,10 @@ program epic
   endif ! mpi_rank == 0
 
   if (mpi_rank == 0 .and. epic_verbose) then
-    write(6, '("    profile: external hash = ",f10.4," s, external match = ",f10.4," s, gaussian build = ",f10.4," s, contraction = ",f10.4," s, symmetry block = ",f10.4," s")') &
-        prof_hash_total, prof_match_total, prof_build_time, prof_contract_time, prof_sym_time
+    write(6, '("    profile: external hash = ",f10.4," s, external match = ",f10.4)') &
+        prof_hash_total, prof_match_total
+    write(6, '("    profile: gaussian build = ",f10.4," s, contraction = ",f10.4," s, symmetry block = ",f10.4," s")') &
+        prof_build_time, prof_contract_time, prof_sym_time
   end if
 
   if (allocated(q_load)) deallocate(q_load)
@@ -990,13 +1104,6 @@ program epic
   if (allocated(lgamma_iq)) deallocate(lgamma_iq)
   if (allocated(tetra)) deallocate(tetra)
   if (allocated(wlsm)) deallocate(wlsm)
-#ifdef __CUDA
-  if (cublas_ready) then
-    cublas_istat = cublasDestroy(hblas)
-    cublas_ready = .false.
-  end if
-#endif
-
 #ifdef __MPI
   call MPI_FINALIZE(mpi_ierr)
 #endif
@@ -1019,16 +1126,16 @@ contains
     integer :: ipert, jpert, ll, mu, vu, ibnd, jbnd
     integer :: budget_bytes, usable_bytes, bytes_per_k, bytes_per_jj
     integer :: nthreads_est
-    integer :: ncols_max, pair_batch, nmax_pairs, npairs_active
-    integer :: pair_base, nbp, p, pair_idx, col_g, row_g
+    integer :: nmax_pairs, npairs_active
+    integer :: pair_idx, row_g, col_g
     real(dp) :: weight0_l, weight, weight1, weight2, wmnkq
     real(dp) :: vtmp1_l, el_ph_lr_l, factor_l, gbuf_l
-    real(dp) :: budget_r, usable_r, bpk_r, bpj_r, max_w_bytes
+    real(dp) :: budget_r, usable_r, bpk_r, bpj_r
     complex(dp) :: c_one, c_zero
     logical :: use_gpu_here
     complex(dp), allocatable :: el_ph_abs_chunk(:,:,:,:,:)
     complex(dp), allocatable :: sum_blk(:,:,:,:)
-    complex(dp), allocatable :: wmat(:,:), sum_dev(:,:)
+    complex(dp), allocatable :: sum_dev(:,:)
     complex(dp), allocatable :: wcol(:)
     complex(dp), allocatable :: el_ph_sum_t(:,:)
     real(dp), allocatable :: vtmp1_blk(:,:), lr_blk(:,:)
@@ -1071,36 +1178,17 @@ contains
     usable_bytes = int(min(usable_r, dble(huge(1))), kind=4)
     bytes_per_k = int(min(dble(nkchunk) * bpk_r, dble(huge(1))), kind=4)
     bytes_per_jj = int(min(dble(nb_jj) * bpj_r, dble(huge(1))), kind=4)
-    use_gpu_here = gpu_contract
 #ifdef __CUDA
-    if (use_gpu_here .and. .not. cublas_ready) then
-      cublas_istat = cublasCreate(hblas)
-      if (cublas_istat /= 0) then
-        write(0,'("warning: cuBLAS handle creation failed; falling back to host contraction")')
-        gpu_contract = .false.
-        use_gpu_here = .false.
-      else
-        cublas_ready = .true.
-      end if
-    end if
+    use_gpu_here = gpu_contract
 #else
     use_gpu_here = .false.
 #endif
-    ncols_max = ncols_per_k * nkchunk
     nmax_pairs = max(1, nb_jj * nom)
-    pair_batch = 1
-    if (use_gpu_here) then
-      ! Cap the device weight batch at 256 MB (or 25% of EPIC_MAX_MEM_MB)
-      ! without changing the k-chunk geometry.
-      max_w_bytes = min(256.0_dp * 1024.0_dp * 1024.0_dp, 0.25_dp * usable_r)
-      pair_batch = max(1, int(max_w_bytes / (dble(ncols_max) * 16.0_dp)))
-      pair_batch = min(pair_batch, max(1, nb_jj * nom))
-    end if
     if (mpi_rank == 0 .and. epic_verbose) then
       write(6, '("    gaussian workspace: budget=",i0," MB, kchunk=",i0,' // &
-               '"/",i0,", jjblock=",i0,"/",i0,", blas=",l1,", gpu=",l1,", pairbatch=",i0)') &
+               '"/",i0,", jjblock=",i0,"/",i0,", blas=",l1,", gpu_sparse=",l1)') &
           epic_max_mem_mb, nkchunk, nksqtot, nb_jj, ne_win, epic_use_blas, &
-          use_gpu_here, pair_batch
+          use_gpu_here
     end if
 
     allocate(el_ph_abs_chunk(nmodes, nmodes, nsub, nsub, nkchunk))
@@ -1108,22 +1196,20 @@ contains
     allocate(vtmp1_blk(nb_jj, nom))
     allocate(lr_blk(nb_jj, nom))
     allocate(pair_jj_list(nmax_pairs), pair_kk_list(nmax_pairs))
-    allocate(wmat(1,1), sum_dev(1,1), vtmp1_dev(1), lr_dev(1))
+    allocate(sum_dev(1,1), vtmp1_dev(1), lr_dev(1))
     if (use_gpu_here) then
-      deallocate(wmat, sum_dev, vtmp1_dev, lr_dev)
-      allocate(wmat(ncols_max, pair_batch))
+      deallocate(sum_dev, vtmp1_dev, lr_dev)
       allocate(sum_dev(mmat, nmax_pairs))
       allocate(vtmp1_dev(nmax_pairs), lr_dev(nmax_pairs))
     end if
 
     weight0_l = wq(iq_win) * wspin
 
-    ! Keep the active-band el_ph_win slice resident on the device for the
-    ! whole q/window call and reuse the chunk buffer.  In host mode the
-    ! small el_ph_abs chunk is copied back for BLAS; in GPU mode it stays
-    ! on the device and cuBLAS contracts batches of (jj,kk) weight columns.
-    !$acc data copyin(el_ph_win,gauss_ee,wk,ikks,ikqs) &
-    !$acc&     create(el_ph_abs_chunk,wmat,sum_dev,vtmp1_dev,lr_dev,pair_jj_list,pair_kk_list)
+    ! Keep the active-band el_ph_win slice resident on the device only for
+    ! the GPU-contraction path.  Host-contraction paths build and contract
+    ! el_ph_abs on the host with OpenMP and skip all OpenACC transfers.
+    !$acc data if(use_gpu_here) copyin(el_ph_win,gauss_ee,wk,ikks,ikqs) &
+    !$acc&     create(el_ph_abs_chunk,sum_dev,vtmp1_dev,lr_dev,pair_jj_list,pair_kk_list)
 
     do jj0 = 1, ne_win, nb_jj
       jj_end = min(jj0 + nb_jj - 1, ne_win)
@@ -1167,28 +1253,45 @@ contains
         ncols_k = ncols_per_k * nkc
 
         ! Build el_ph_abs for this contiguous k chunk only from the packed
-        ! active-band slice.
+        ! active-band slice.  GPU contraction keeps it on device; host
+        ! contraction builds it directly with OpenMP and avoids a round trip.
         t_build0 = wall_time()
-        !$acc parallel loop collapse(3) present(el_ph_win,el_ph_abs_chunk) &
-        !$acc   private(ik)
-        do jpert = 1, nmodes
-          do ipert = 1, nmodes
-            do ikc = 1, nkc
-              ik = nk0 + ikc - 1
-              !$acc loop seq
-              do isub = 1, nsub
+        if (use_gpu_here) then
+          !$acc parallel loop collapse(3) present(el_ph_win,el_ph_abs_chunk) &
+          !$acc   private(ik)
+          do jpert = 1, nmodes
+            do ipert = 1, nmodes
+              do ikc = 1, nkc
+                ik = nk0 + ikc - 1
                 !$acc loop seq
-                do jsub = 1, nsub
-                  el_ph_abs_chunk(ipert, jpert, jsub, isub, ikc) = &
-                        conjg(el_ph_win(jsub, isub, ik, ipert)) &
-                      * el_ph_win(jsub, isub, ik, jpert)
+                do isub = 1, nsub
+                  !$acc loop seq
+                  do jsub = 1, nsub
+                    el_ph_abs_chunk(ipert, jpert, jsub, isub, ikc) = &
+                          conjg(el_ph_win(jsub, isub, ik, ipert)) &
+                        * el_ph_win(jsub, isub, ik, jpert)
+                  end do
                 end do
               end do
             end do
           end do
-        end do
-        if (.not. use_gpu_here) then
-          !$acc update host(el_ph_abs_chunk)
+        else
+          !$omp parallel do collapse(3) private(ik, isub, jsub)
+          do jpert = 1, nmodes
+            do ipert = 1, nmodes
+              do ikc = 1, nkc
+                ik = nk0 + ikc - 1
+                do isub = 1, nsub
+                  do jsub = 1, nsub
+                    el_ph_abs_chunk(ipert, jpert, jsub, isub, ikc) = &
+                          conjg(el_ph_win(jsub, isub, ik, ipert)) &
+                        * el_ph_win(jsub, isub, ik, jpert)
+                  end do
+                end do
+              end do
+            end do
+          end do
+          !$omp end parallel do
         end if
         t_build1 = wall_time()
         prof_build_time = prof_build_time + (t_build1 - t_build0)
@@ -1265,102 +1368,23 @@ contains
         if (allocated(wcol)) deallocate(wcol)
         !$omp end parallel
         else
-          ! GPU contraction: build the complex weight columns directly on the
-          ! device (one OpenACC parallel iteration per active (jj,kk) pair),
-          ! then accumulate A(mmat,ncols_k) * W(ncols_k,nbp) into sum_dev
-          ! with cuBLAS zgemm.  The host only supplies the small pair list;
-          ! no dense host W construction or host->device weight copy occurs.
-          do pair_base = 1, npairs_active, pair_batch
-            nbp = min(pair_batch, npairs_active - pair_base + 1)
-            ! The innermost jsub loop is the contiguous W column index, so
-            ! collapse(4) gives coalesced complex writes and reuses the
-            ! gauss_ee(jsub,ikq,*) values within each (p,ikc,isub) lane.
-            !$acc parallel loop collapse(4) present(gauss_ee,wk,ikks,ikqs,wmat, &
-            !$acc&   pair_jj_list,pair_kk_list) &
-            !$acc&   private(pair_idx, jj_local, kk, jj_glob, ik, ikk, ikq, &
-            !$acc&           col_g, weight, weight1, weight2, wmnkq)
-            do p = 1, nbp
-              do ikc = 1, nkc
-                do isub = 1, nsub
-                  do jsub = 1, nsub
-                    pair_idx = pair_base + p - 1
-                    jj_local = pair_jj_list(pair_idx)
-                    kk = pair_kk_list(pair_idx)
-                    jj_glob = jj0 + jj_local - 1
-                    ik = nk0 + ikc - 1
-                    ikk = ikks(ik)
-                    ikq = ikqs(ik)
-                    col_g = (ikc - 1) * ncols_per_k + &
-                            (isub - 1) * nsub + jsub
-                    weight = weight0_l * wk(ikk)
-                    wmat(col_g, p) = c_zero
-                    if (gauss_ee(isub, ikk, jj_glob) > 0.0_dp) then
-                      weight1 = weight * gauss_ee(isub, ikk, jj_glob)
-                      weight2 = weight * gauss_ee(isub, ikk, kk + jj_glob - ndemax)
-                      if (gauss_ee(jsub, ikq, kk + jj_glob - ndemax) > 0.0_dp) then
-                        wmnkq = weight1 * &
-                            gauss_ee(jsub, ikq, kk + jj_glob - ndemax) + &
-                            weight2 * gauss_ee(jsub, ikq, jj_glob)
-                        wmat(col_g, p) = cmplx(wmnkq, 0.0_dp, dp)
-                      end if
-                    end if
-                  end do
-                end do
-              end do
-            end do
-            !$acc end parallel loop
-            ! Reduce vtmp1 from the completed real weight columns (column
-            ! order matches the host summation order) and accumulate the
-            ! long-range weight once per pair.
-            !$acc parallel loop present(gauss_ee,wk,ikks,ikqs,wmat, &
-            !$acc&   vtmp1_dev,lr_dev,pair_jj_list,pair_kk_list) &
-            !$acc&   private(pair_idx, jj_local, kk, jj_glob, ikc, ik, ikk, ikq, &
-            !$acc&           isub, col_g, weight, weight1, weight2, &
-            !$acc&           vtmp1_l, el_ph_lr_l)
-            do p = 1, nbp
-              pair_idx = pair_base + p - 1
-              jj_local = pair_jj_list(pair_idx)
-              kk = pair_kk_list(pair_idx)
-              jj_glob = jj0 + jj_local - 1
-              vtmp1_l = 0.0_dp
-              do col_g = 1, ncols_k
-                vtmp1_l = vtmp1_l + dble(wmat(col_g, p))
-              end do
-              el_ph_lr_l = 0.0_dp
-              do ikc = 1, nkc
-                ik = nk0 + ikc - 1
-                ikk = ikks(ik)
-                ikq = ikqs(ik)
-                weight = weight0_l * wk(ikk)
-                do isub = 1, nsub
-                  if (gauss_ee(isub, ikk, jj_glob) > 0.0_dp) then
-                    weight1 = weight * gauss_ee(isub, ikk, jj_glob)
-                    weight2 = weight * gauss_ee(isub, ikk, kk + jj_glob - ndemax)
-                    if (gauss_ee(isub, ikq, kk + jj_glob - ndemax) > 0.0_dp) then
-                      el_ph_lr_l = el_ph_lr_l + weight1 * &
-                          gauss_ee(isub, ikq, kk + jj_glob - ndemax) + &
-                          weight2 * gauss_ee(isub, ikq, jj_glob)
-                    end if
-                  end if
-                end do
-              end do
-              vtmp1_dev(pair_idx) = vtmp1_dev(pair_idx) + vtmp1_l
-              lr_dev(pair_idx) = lr_dev(pair_idx) + el_ph_lr_l
-            end do
-            !$acc end parallel loop
 #ifdef __CUDA
-            !$acc host_data use_device(el_ph_abs_chunk, wmat, sum_dev)
-            cublas_istat = cublasZgemm(hblas, CUBLAS_OP_N, CUBLAS_OP_N, &
-                mmat, nbp, ncols_k, c_one, el_ph_abs_chunk(1,1,1,1,1), &
-                mmat, wmat(1,1), ncols_max, c_one, &
-                sum_dev(1,pair_base), mmat)
-            !$acc end host_data
-            if (cublas_istat /= 0) then
-              write(0,'("cublasZgemm failed with code ",i0)') cublas_istat
-              stop 1
-            end if
+          ! Sparse FP64 CUDA contraction: one block per active (jj,kk) pair
+          ! builds only nonzero Gaussian weights and preserves the host
+          ! direct-sparse summation order.
+          !$acc host_data use_device(el_ph_abs_chunk, gauss_ee, wk, ikks, ikqs, &
+          !$acc&   pair_jj_list, pair_kk_list, sum_dev, vtmp1_dev, lr_dev)
+          gpu_status = epic_gpu_sparse_contract( &
+              el_ph_abs_chunk, gauss_ee, wk, ikks, ikqs, &
+              pair_jj_list, pair_kk_list, sum_dev, vtmp1_dev, lr_dev, &
+              mmat, nmodes, nsub, nkstot, nemax + ndemax, &
+              nk0, nkc, jj0, ndemax, npairs_active, weight0_l)
+          !$acc end host_data
+          if (gpu_status /= 0) then
+            write(0,'("sparse GPU contraction failed with CUDA status ",i0)') gpu_status
+            stop 1
+          end if
 #endif
-          end do
         end if
         t_contract1 = wall_time()
         prof_contract_time = prof_contract_time + (t_contract1 - t_contract0)
@@ -1398,10 +1422,10 @@ contains
         do kk = kk_lo, kk_hi
           vtmp1_l = vtmp1_blk(jj_local, kk)
           el_ph_lr_l = lr_blk(jj_local, kk)
-          if (vtmp1_l > 0.0_dp) then
-            el_ph_sum_t = sum_blk(:, :, jj_local, kk)
-            call symdyn_munu_new(el_ph_sum_t, u, xq, s, invs, rtau, irt, at, &
-                bg, nsymq, nat, irotmq, minus_q)
+           if (vtmp1_l > 0.0_dp) then
+             el_ph_sum_t = sum_blk(:, :, jj_local, kk)
+             call symdyn_munu_fast(el_ph_sum_t, u, xq, s, invs, rtau, irt, at, &
+                 bg, nsymq, nat, irotmq, minus_q)
           else
             el_ph_sum_t = c_zero
           end if
@@ -1441,13 +1465,121 @@ contains
     deallocate(sum_blk)
     deallocate(vtmp1_blk)
     deallocate(lr_blk)
-    deallocate(wmat, sum_dev, vtmp1_dev, lr_dev, pair_jj_list, pair_kk_list)
+    deallocate(sum_dev, vtmp1_dev, lr_dev, pair_jj_list, pair_kk_list)
     ! Keep host/device memory bounded between q/window calls.
     if (mpi_rank == 0 .and. epic_verbose) then
       write(6, '("    gaussian workspace released: ",i0," B (budget ",i0," B)")') &
           bytes_per_k + bytes_per_jj, budget_bytes
     end if
   end subroutine gaussian_scatter_window
+
+  ! symdyn_munu_fast: EPIC hot-path variant of QE's symdyn_munu_new for
+  ! small supercells (3*nat <= 24, e.g. the 2-atom SiGe primitive cell).
+  ! QE's dyn_pattern_to_cart allocates two 3*nat matrices and calls two
+  ! zgemms on the host for every (jj,kk) pair in the OpenMP loop; for 6x6
+  ! matrices that dominated the symmetry phase on CPU builds with a
+  ! multithreaded BLAS.  The explicit loops below avoid heap allocation and
+  ! BLAS nesting while preserving the same operations.  Larger cells fall
+  ! back to the upstream routine.
+  subroutine symdyn_munu_fast(dyn, u, xq, s, invs, rtau, irt, at, &
+      bg, nsymq, nat, irotmq, minus_q)
+    complex(dp), intent(inout) :: dyn(3*nat, 3*nat)
+    complex(dp), intent(in) :: u(3*nat, 3*nat)
+    real(dp), intent(in) :: xq(3), rtau(3, 48, nat), at(3, 3), bg(3, 3)
+    integer, intent(in) :: s(3, 3, 48), invs(48), irt(48, nat)
+    integer, intent(in) :: nsymq, nat, irotmq
+    logical, intent(in) :: minus_q
+    complex(dp) :: work1(3*nat, 3*nat), work2(3*nat, 3*nat)
+    complex(dp) :: phi(3, 3, nat, nat), wrk(3, 3)
+    complex(dp) :: acc
+    integer :: i, j, k, l, na, nb, m, icart, jcart, imode, jmode
+
+    if (3*nat > 24) then
+      call symdyn_munu_new(dyn, u, xq, s, invs, rtau, irt, at, bg, &
+          nsymq, nat, irotmq, minus_q)
+      return
+    end if
+
+    m = 3*nat
+    do j = 1, m
+      do i = 1, m
+        acc = (0.0_dp, 0.0_dp)
+        do k = 1, m
+          acc = acc + dyn(i, k) * conjg(u(j, k))
+        end do
+        work1(i, j) = acc
+      end do
+    end do
+    do j = 1, m
+      do i = 1, m
+        acc = (0.0_dp, 0.0_dp)
+        do k = 1, m
+          acc = acc + u(i, k) * work1(k, j)
+        end do
+        work2(i, j) = acc
+      end do
+    end do
+    do na = 1, nat
+      do icart = 1, 3
+        imode = 3*(na - 1) + icart
+        do nb = 1, nat
+          do jcart = 1, 3
+            jmode = 3*(nb - 1) + jcart
+            phi(icart, jcart, na, nb) = work2(imode, jmode)
+          end do
+        end do
+      end do
+    end do
+
+    do na = 1, nat
+      do nb = 1, nat
+        do i = 1, 3
+          do j = 1, 3
+            acc = (0.0_dp, 0.0_dp)
+            do k = 1, 3
+              do l = 1, 3
+                acc = acc + phi(k, l, na, nb) * at(k, i) * at(l, j)
+              end do
+            end do
+            wrk(i, j) = acc
+          end do
+        end do
+        phi(:, :, na, nb) = wrk
+      end do
+    end do
+
+    call symdynph_gq_new(xq, phi, s, invs, rtau, irt, nsymq, nat, &
+        irotmq, minus_q)
+
+    do na = 1, nat
+      do nb = 1, nat
+        do i = 1, 3
+          do j = 1, 3
+            acc = (0.0_dp, 0.0_dp)
+            do k = 1, 3
+              do l = 1, 3
+                acc = acc + phi(k, l, na, nb) * bg(i, k) * bg(j, l)
+              end do
+            end do
+            wrk(i, j) = acc
+          end do
+        end do
+        phi(:, :, na, nb) = wrk
+      end do
+    end do
+
+    do na = 1, nat
+      do icart = 1, 3
+        imode = 3*(na - 1) + icart
+        do nb = 1, nat
+          do jcart = 1, 3
+            jmode = 3*(nb - 1) + jcart
+            dyn(imode, jmode) = phi(icart, jcart, na, nb)
+          end do
+        end do
+      end do
+    end do
+  end subroutine symdyn_munu_fast
 
   ! read_external_eig: read an optional dense-NSCF eigenvalue override.
   ! Format: header "nk nb", then nk records "kx ky kz e1 ... enb"; k is in
