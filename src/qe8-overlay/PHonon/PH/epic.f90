@@ -49,14 +49,15 @@
 !     runs on the host once per energy pair.  The optional
 !     EPIC_USE_GPU_CONTRACT=1 path additionally builds weight columns on
 !     the device and contracts them with cuBLAS zgemm into a device pair
-!     accumulator; it is opt-in because dense small-M GEMM can be slower
-!     than a many-core host BLAS path (see README_DMQE.md / AUDIT.md).
+!     accumulator; it is opt-in because double-precision dense GEMM is
+!     FP64-throughput-bound on consumer GPUs (see README_DMQE.md / AUDIT.md).
 !   * Gaussian mode uses a memory-bounded k/jj-blocked reduction.  The
 !     temporary el_ph_abs chunk, accumulated pair matrices, and per-thread
-!     zgemv weight vectors are sized from EPIC_MAX_MEM_MB (default 1024 MB,
+!     weight vectors are sized from EPIC_MAX_MEM_MB (default 1024 MB,
 !     workspace estimate); set EPIC_VERBOSE=1 to log the chosen chunk
-!     sizes.  The (isub,jsub,ik) complex-weight contraction uses BLAS
-!     zgemv unless EPIC_USE_BLAS=0 selects the direct sparse fallback.
+!     sizes.  The default (EPIC_USE_BLAS=0) applies only nonzero Gaussian
+!     weights directly to the output matrix; EPIC_USE_BLAS=1 selects the
+!     dense host BLAS zgemv contraction.
 !   * Compiling with MPI (dm-qe's standard -D__MPI build) distributes the
 !     irreducible q blocks with deterministic greedy scheduling by nksqtot;
 !     rank 0 reads and broadcasts the standard-input control values,
@@ -364,7 +365,7 @@ program epic
   prof_hash_total = 0.0_dp
   prof_match_total = 0.0_dp
   epic_max_mem_mb = 1024
-  epic_use_blas = .true.
+  epic_use_blas = .false.
   epic_verbose = .false.
   gpu_contract = .false.
   cublas_ready = .false.
@@ -386,17 +387,16 @@ program epic
   end if
 #ifdef __CUDA
   ! On CUDA builds the optional cuBLAS zgemm contraction is enabled with
-  ! EPIC_USE_GPU_CONTRACT=1.  It is opt-in because on small-M dense complex
-  ! products the host OpenMP/MKL zgemv path can be faster when many CPU
-  ! cores are available; EPIC_USE_BLAS=0 or cublasCreate failure also
-  ! selects the host path.
+  ! EPIC_USE_GPU_CONTRACT=1.  It is opt-in because double-precision dense
+  ! complex GEMM is FP64-throughput-bound on consumer GPUs (RTX 2060
+  ! Super has 1:32 FP64:FP32) and is slower than the many-core host BLAS
+  ! path; cublasCreate failure also falls back to the host path.
   gpu_contract = .false.
   call get_environment_variable('EPIC_USE_GPU_CONTRACT', env_buf, status=env_status)
   if (env_status == 0) then
     read(env_buf, *, iostat=env_ios) epic_use_blas_int
     if (env_ios == 0) gpu_contract = (epic_use_blas_int /= 0)
   end if
-  if (.not. epic_use_blas) gpu_contract = .false.
 #endif
 #ifdef _OPENMP
   epic_threads = max(1, omp_get_max_threads())
@@ -1071,7 +1071,7 @@ contains
     usable_bytes = int(min(usable_r, dble(huge(1))), kind=4)
     bytes_per_k = int(min(dble(nkchunk) * bpk_r, dble(huge(1))), kind=4)
     bytes_per_jj = int(min(dble(nb_jj) * bpj_r, dble(huge(1))), kind=4)
-    use_gpu_here = gpu_contract .and. epic_use_blas
+    use_gpu_here = gpu_contract
 #ifdef __CUDA
     if (use_gpu_here .and. .not. cublas_ready) then
       cublas_istat = cublasCreate(hblas)

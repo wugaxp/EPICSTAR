@@ -641,12 +641,13 @@ pair. It is memory-bounded and blocked over k points and energy rows:
 * `EPIC_MAX_MEM_MB` (default `1024`) budgets the host workspace for the
   temporary `el_ph_abs` k chunk, accumulated pair matrices, and per-thread
   weight vectors; set `EPIC_VERBOSE=1` to log the chosen `kchunk`/`jjblock`.
-* `EPIC_USE_BLAS=1` (default) contracts the `(isub,jsub,ik)` complex weights
-  with `zgemv`; `EPIC_USE_BLAS=0` selects the direct sparse update and is
-  the bitwise reference path. The optional `EPIC_USE_GPU_CONTRACT=1` path
-  uses an OpenACC weight builder and cuBLAS `zgemm`; it is opt-in because
-  the dense small-M complex product is slower than 48-thread host BLAS on
-  the q8 SiGe input (see `README_DMQE.md` and `AUDIT.md`).
+* `EPIC_USE_BLAS=0` (default) applies only nonzero Gaussian weights
+  (direct sparse update; bitwise reference and fastest on production SiGe
+  grids); `EPIC_USE_BLAS=1` selects dense host BLAS `zgemv`. The optional
+  `EPIC_USE_GPU_CONTRACT=1` path uses an OpenACC weight builder and cuBLAS
+  `zgemm`; it is opt-in because double-precision dense GEMM is
+  FP64-throughput-bound on consumer GPUs (RTX 2060 SUPER FP64:FP32 = 1:32;
+  see `README_DMQE.md` and `AUDIT.md`).
 * Gaussian mode is OpenMP-parallel over independent energy rows/pairs; with
   host BLAS use `OPENBLAS_NUM_THREADS=1` or `MKL_NUM_THREADS=1` (e.g.
   `OMP_NUM_THREADS=44` on this machine).

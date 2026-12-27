@@ -385,25 +385,30 @@ References:
   the full 5-D table plus all pair sums at once. The tuple
   `(nkchunk, nb_jj)` is chosen from `EPIC_MAX_MEM_MB` (default `1024`,
   workspace estimate including per-thread weight vectors; `EPIC_VERBOSE=1`
-  logs the choices). The `(isub,jsub,ik)` contraction is one `zgemv` per
-  active pair (`EPIC_USE_BLAS=1`, default); `EPIC_USE_BLAS=0` retains the
-  direct sparse update as the bitwise reference. Independent rows/pairs are
-  OpenMP-parallel. Each `(jj,kk)` still calls `symdyn_munu_new` once after
-  all k chunks, preserving the original summation order across chunks; only
-  the BLAS inner summation order can differ at roundoff level. The active
-  window bands are now packed into `el_ph_win` before OpenACC copy; the q8
-  Si 8-band test transfers 4x fewer band-window elements and reproduces the
-  previous host output bitwise.
+  logs the choices). The default `EPIC_USE_BLAS=0` uses the direct sparse
+  update, which skips zero Gaussian weights; `EPIC_USE_BLAS=1` selects the
+  dense host BLAS `zgemv` contraction. Independent rows/pairs are
+  OpenMP-parallel. On the q8 x=0 production input with 48 host threads,
+  direct sparse contraction is 1.13 s (wall 4.66 s) versus 6.87 s (wall
+  11.0 s) for `EPIC_USE_BLAS=1`; x=0.30 gives 1.05 s versus 6.34 s, with
+  byte-identical outputs. Each `(jj,kk)` still calls `symdyn_munu_new` once
+  after all k chunks. The active window bands are packed into `el_ph_win`
+  before OpenACC copy; the q8 Si 8-band test transfers 4x fewer band-window
+  elements and reproduces the previous host output bitwise.
 - **`epic.x` optional cuBLAS GPU contraction.** `EPIC_USE_GPU_CONTRACT=1`
   builds batched complex weight columns on the device (OpenACC
   `collapse(4)` over pair/k/subband indices) and accumulates
   `A(mmat,ncols_k)*W(ncols_k,nbp)` into a device pair accumulator with
   `cublasZgemm`; the host no longer transfers a dense weight matrix. On the
   q8 x=0 production input the GPU path is bitwise identical to the host
-  path, but measured contraction is 30.44 s versus 6.87 s for the 48-thread
-  host `zgemv` path (wall 36.1 s versus 11.0 s). It is therefore opt-in; the
-  remaining GPU boundary is replacing the dense small-M GEMM over a mostly
-  sparse weight matrix with a custom sparse/k-resolved CUDA kernel.
+  path. Nsight Systems shows cuBLAS `zgemm` 23.37 s, pair-reduction scan
+  7.46 s, and dense weight-table build 0.56 s (contraction 30.44 s, wall
+  36.1 s). The hardware boundary is the GeForce RTX 2060 SUPER's 1:32
+  FP64:FP32 ratio (~0.22 TFLOP/s FP64): the dense complex128 product is
+  2.55 TFLOP over all q/windows and needs >11 s even at theoretical FP64
+  peak, while host direct-sparse needs 1.13 s. GPU improvement would need a
+  custom sparse FP64 kernel (also removing the dense reduction scan) or a
+  full-rate FP64 data-center GPU; FP32 contraction is not accuracy-validated.
 - **`epic.x` MPI q distribution.** With the normal dm-qe `-D__MPI` build
   (`use mpi`), rank 0 reads the input controls from stdin and broadcasts
   them; irreducible q blocks are assigned round-robin. Non-owner ranks skip
@@ -464,13 +469,19 @@ system size; run the target GaAs/polar case with `OMP_NUM_THREADS=1` and
 ### 3.3 Remaining bottlenecks and recommendations
 
 1. **GPU contraction boundary.** The optional cuBLAS path is implemented,
-   device-table-build and weight-builder offloaded, and validated bitwise
-   against host output, but on this machine's q8 input it is slower than the
-   48-thread host `zgemv` path (30.44 s vs 6.87 s contraction) because the
-   dense small-M (`mmat=36`) complex GEMM sees a mostly-zero weight matrix.
-   The practical next step is a custom sparse/k-resolved CUDA/OpenACC kernel
-   (or batched sparse columns) rather than dense cuBLAS. The tetrahedron
-   branch still keeps the full `el_ph_abs` table and is not GPU-accelerated.
+   device weight-builder offloaded, and validated bitwise against host
+   output, but on this machine's q8 input it is slower than host
+   direct-sparse (30.44 s vs 1.13 s contraction). Nsight Systems attributes
+   23.37 s to cuBLAS `zgemm`, 7.46 s to the reduction scan, and 0.56 s to
+   the dense weight-table build. The GeForce RTX 2060 SUPER has 1:32
+   FP64:FP32 throughput (~0.22 TFLOP/s FP64), so dense complex128 GEMM
+   (2.55 TFLOP total) needs at least ~11 s even at peak; this is a hardware
+   boundary, not just a kernel-tuning issue. Alternatives: (a) keep the
+   direct-sparse host path (default and currently fastest); (b) implement a
+   custom sparse FP64 GPU kernel and remove the dense reduction scan;
+   (c) use a data-center GPU with full-rate FP64; (d) validate mixed/FP32
+   precision before considering it. The tetrahedron branch still keeps the
+   full `el_ph_abs` table and is not GPU-accelerated.
 2. **`epic.x` remaining I/O.** The two-pass read of `epa.k` remains. External
    `.epa.eig` lookup is now hashed per rank, and MPI q assignment is greedy
    by `nksqtot`, but the large unformatted payload read is still serial per

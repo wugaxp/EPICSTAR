@@ -208,12 +208,17 @@ the condensed sequence is:
   scattering reduction now runs with a memory-bounded k/jj-blocked kernel:
   `EPIC_MAX_MEM_MB` (default 1024 MB, workspace estimate for the chunk table,
   accumulated pair matrices, and per-thread BLAS weights; `EPIC_VERBOSE=1`
-  logs the chosen chunk sizes) bounds the host workspace. The
-  `(isub,jsub,ik)` contraction uses BLAS `zgemv` (`EPIC_USE_BLAS=1`, default)
-  or the direct sparse fallback (`EPIC_USE_BLAS=0`). OpenMP parallelizes the
-  independent energy rows/pairs; on the small Si smoke grid the OpenACC
-  table build gives no speedup because of setup/copy overhead, while the
-  host BLAS/OpenMP path is the measured production path.
+  logs the chosen chunk sizes) bounds the host workspace. The default
+  (`EPIC_USE_BLAS=0`) uses the direct sparse update, which skips Gaussian
+  weights that are zero and is faster on production SiGe grids;
+  `EPIC_USE_BLAS=1` selects the dense host BLAS `zgemv` contraction.
+  OpenMP parallelizes the independent energy rows/pairs; on the small Si
+  smoke grid the OpenACC table build gives no speedup because of setup/copy
+  overhead. For the 29-q-block q8 x=0 production input with 48 host threads,
+  direct sparse contraction took 1.13 s (wall 4.66 s), versus 6.87 s
+  contraction (wall 11.0 s) for `EPIC_USE_BLAS=1`; x=0.30 gave 1.05 s versus
+  6.34 s. Both paths produced byte-identical `.epic.g2`, `.epic.F`, and
+  `.epic.invq2` files on these inputs.
 - `epic.x` also supports MPI over the irreducible q blocks when built with
   the normal dm-qe MPI (`-D__MPI`) tree. Rank 0 reads the namelist/input
   lines from standard input and broadcasts them; each rank processes its
@@ -224,8 +229,9 @@ the condensed sequence is:
   MPI and OpenMP can be combined: set `OMP_NUM_THREADS` per rank and
   `OPENBLAS_NUM_THREADS=1` or `MKL_NUM_THREADS=1` to avoid nested BLAS
   oversubscription. MPI reduction or BLAS summation order can change the
-  last printed digits relative to a serial direct run; the direct fallback
-  (`EPIC_USE_BLAS=0 OMP_NUM_THREADS=1`) remains the bitwise reference.
+  last printed digits relative to a serial direct run; the direct sparse
+  mode (`EPIC_USE_BLAS=0`, now the default) with one thread remains the
+  bitwise reference.
 - Tetrahedron mode keeps its full-grid `el_ph_abs` table because tetrahedra
   address arbitrary vertices; it is OpenMP-parallel over tetrahedra and
   needs substantial per-thread `sum_q` memory at large `ne`/`ndemax` (see
@@ -284,14 +290,19 @@ the condensed sequence is:
 - **Optional cuBLAS GPU contraction.** `EPIC_USE_GPU_CONTRACT=1` enables an
   OpenACC weight builder plus cuBLAS `zgemm` accumulation in the device
   `sum_dev` array, avoiding host `zgemv` and the host weight copy. On the
-  x=0 q8 production input (`vca000`, 29 q blocks, `ndemax=32`, 8 bands,
-  4 OpenMP threads on RTX 2060 SUPER), GPU contraction produced output files
-  bitwise identical to the host path; measured contraction was 30.44 s
-  (wall 36.1 s). On the same input with 48 host OpenMP threads the host
-  `zgemv` path took 6.87 s contraction (wall 11.0 s). The GPU option is
-  therefore opt-in, not default: the dense `mmat=36` complex GEMM multiplies
-  a mostly-sparse weight matrix, and a custom sparse/k-resolved kernel (or
-  lower-level CUDA contraction) is required to beat 48-core host BLAS.
+  x=0 q8 production input (`vca000`, 29 q blocks, `ndemax=32`, 8 bands),
+  GPU contraction produces output files bitwise identical to the host path.
+  Nsight Systems kernel breakdown (RTX 2060 SUPER): cuBLAS `zgemm` 23.37 s
+  (18.59 s + 4.78 s kernels), pair-reduction scan 7.46 s, dense weight-table
+  build 0.56 s; total contraction 30.44 s (wall 36.1 s). The GPU option is
+  opt-in, not default. The boundary is hardware FP64 throughput: the
+  GeForce RTX 2060 SUPER has 1:32 FP64:FP32 throughput (~0.22 TFLOP/s
+  FP64), while the dense complex product is FP64-bound (2.55 TFLOP over
+  all q/windows, so even at theoretical FP64 peak it needs >11 s). The host
+  direct-sparse path needs 1.13 s on this machine. A faster GPU attempt
+  would require a custom sparse FP64 kernel plus removing the dense
+  reduction scan, or a data-center GPU with full-rate FP64; FP32-only
+  contraction would require accuracy validation and is not enabled.
 - **`tau.epic.x` memory reduction.** The transport distribution is fused
   into the conductivity/Seebeck/thermal moment loop; the full
   `tdf(3,3,nlines,nmu)` array is no longer allocated or read back. The

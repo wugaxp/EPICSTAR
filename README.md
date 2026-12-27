@@ -151,9 +151,10 @@ OpenMP-parallel over tetrahedra with thread-local buffers; its last digits
 can depend on `OMP_NUM_THREADS` and its memory scales with the number of
 threads.
 
-Gaussian mode uses a memory-bounded k/jj-blocked reduction with BLAS
-`zgemv` contraction (`EPIC_MAX_MEM_MB`, `EPIC_USE_BLAS`, `EPIC_VERBOSE`) and
-OpenMP over independent energy rows/pairs. In the dm-qe MPI build the
+Gaussian mode uses a memory-bounded k/jj-blocked reduction with direct
+sparse contraction by default (`EPIC_USE_BLAS=0`; `EPIC_USE_BLAS=1` selects
+dense BLAS `zgemv`), controlled by `EPIC_MAX_MEM_MB` and `EPIC_VERBOSE`,
+with OpenMP over independent energy rows/pairs. In the dm-qe MPI build the
 irreducible q blocks are distributed over MPI ranks with an input broadcast
 and `MPI_ALLREDUCE` of the accumulated tables; run `mpirun -np N epic.x <
 epic.in` (rank 0 writes the outputs). See [`docs/WORKFLOW.md`](docs/WORKFLOW.md)
