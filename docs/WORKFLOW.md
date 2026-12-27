@@ -643,7 +643,10 @@ pair. It is memory-bounded and blocked over k points and energy rows:
   weight vectors; set `EPIC_VERBOSE=1` to log the chosen `kchunk`/`jjblock`.
 * `EPIC_USE_BLAS=1` (default) contracts the `(isub,jsub,ik)` complex weights
   with `zgemv`; `EPIC_USE_BLAS=0` selects the direct sparse update and is
-  the bitwise reference path.
+  the bitwise reference path. The optional `EPIC_USE_GPU_CONTRACT=1` path
+  uses an OpenACC weight builder and cuBLAS `zgemm`; it is opt-in because
+  the dense small-M complex product is slower than 48-thread host BLAS on
+  the q8 SiGe input (see `README_DMQE.md` and `AUDIT.md`).
 * Gaussian mode is OpenMP-parallel over independent energy rows/pairs; with
   host BLAS use `OPENBLAS_NUM_THREADS=1` or `MKL_NUM_THREADS=1` (e.g.
   `OMP_NUM_THREADS=44` on this machine).
@@ -688,11 +691,13 @@ MPI (all ranks would write the same `.froh` file).
 `tau.epic.x` parallelizes its independent chemical-potential loops
 (Fermi/Bose, carrier/screening densities, inverse scattering rates,
 Frohlich/impurity contributions, tau, transport distribution, and
-conductivity moments) with OpenMP. File I/O and the final small matrix
-operations remain serial. It is not MPI/GPU parallelized; for large
-production scans the dominant memory cost and remaining I/O notes are in
-[`AUDIT.md`](AUDIT.md): avoidable `tdf` storage, `gavg_lr` duplication, and
-per-mu allocations can be reduced in a future version.
+conductivity moments) with OpenMP. The transport distribution is fused with
+the moment accumulation and the long-range `epic.invq2` correction is
+streamed into `gavg_v/gavg_c`; the former `tdf` and duplicate `gavg_lr`
+arrays are gone. File I/O and the final small matrix operations remain
+serial. It is not MPI/GPU parallelized; for large production scans the
+remaining `O(nlines*nmu)` arrays and serial formatted I/O boundaries are
+documented in [`AUDIT.md`](AUDIT.md).
 
 ## 8. Validation checklist
 

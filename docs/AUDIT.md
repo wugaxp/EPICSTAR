@@ -390,7 +390,20 @@ References:
   direct sparse update as the bitwise reference. Independent rows/pairs are
   OpenMP-parallel. Each `(jj,kk)` still calls `symdyn_munu_new` once after
   all k chunks, preserving the original summation order across chunks; only
-  the BLAS inner summation order can differ at roundoff level.
+  the BLAS inner summation order can differ at roundoff level. The active
+  window bands are now packed into `el_ph_win` before OpenACC copy; the q8
+  Si 8-band test transfers 4x fewer band-window elements and reproduces the
+  previous host output bitwise.
+- **`epic.x` optional cuBLAS GPU contraction.** `EPIC_USE_GPU_CONTRACT=1`
+  builds batched complex weight columns on the device (OpenACC
+  `collapse(4)` over pair/k/subband indices) and accumulates
+  `A(mmat,ncols_k)*W(ncols_k,nbp)` into a device pair accumulator with
+  `cublasZgemm`; the host no longer transfers a dense weight matrix. On the
+  q8 x=0 production input the GPU path is bitwise identical to the host
+  path, but measured contraction is 30.44 s versus 6.87 s for the 48-thread
+  host `zgemv` path (wall 36.1 s versus 11.0 s). It is therefore opt-in; the
+  remaining GPU boundary is replacing the dense small-M GEMM over a mostly
+  sparse weight matrix with a custom sparse/k-resolved CUDA kernel.
 - **`epic.x` MPI q distribution.** With the normal dm-qe `-D__MPI` build
   (`use mpi`), rank 0 reads the input controls from stdin and broadcasts
   them; irreducible q blocks are assigned round-robin. Non-owner ranks skip
@@ -408,8 +421,15 @@ References:
 - **`tau.epic.x`.** Independent chemical-potential loops (Fermi/Bose,
   carrier and screening densities, inverse scattering rates,
   Frohlich/impurity contributions, `tau`, transport distribution, and
-  conductivity moments) are OpenMP-parallel over `m`. File reading/output
-  and the small 2x2/3x3 matrix operations remain serial.
+  conductivity moments) are OpenMP-parallel over `m`. The transport
+  distribution is fused with the moment accumulation (no full
+  `tdf(nd,nd,nlines,nmu)` array), and `epic.invq2` is streamed directly into
+  `gavg_v/gavg_c` only when Frohlich is active (no duplicate `gavg_lr_*`
+  tables). Outputs are bitwise identical to the previous binary on the Si
+  `eph`, `crta`, `eph-alloy`, and Frohlich checks. File reading/output and
+  the small 2x2/3x3 matrix operations remain serial; `O(nlines*nmu)` arrays
+  (`fe`, `feminusone`, `neg_dfde`, `tau`) are still materialized per
+  chemical potential scan.
 
 ### 3.2 Synthetic validation and timing
 
@@ -443,30 +463,29 @@ system size; run the target GaAs/polar case with `OMP_NUM_THREADS=1` and
 
 ### 3.3 Remaining bottlenecks and recommendations
 
-1. **OpenACC table transfers and GPU contraction.** The Gaussian chunk
-   builder still copies the full `el_ph_mat` into device memory per chunk,
-   and the dominant contraction is host `zgemv`; for GPU production, copy
-   only the needed band/k slice, reuse device buffers, or add a device BLAS
-   path. The tetrahedron branch still allocates the full `el_ph_abs` table
-   because tetrahedra address arbitrary vertices.
-2. **`epic.x` I/O and external eigenvalue matching.** The two-pass read of
-   `epa.k` and the linear external `.epa.eig` lookup
-   `O(nqs*nkstot*nk_ext)` remain. A hash/sorted table keyed by wrapped
-   crystal coordinates and streaming/seeking the input would remove this
-   overhead for large grids. MPI work is statically round-robin over q
-   blocks; q-dependent cost imbalance or `nqs < nranks` can limit scaling.
+1. **GPU contraction boundary.** The optional cuBLAS path is implemented,
+   device-table-build and weight-builder offloaded, and validated bitwise
+   against host output, but on this machine's q8 input it is slower than the
+   48-thread host `zgemv` path (30.44 s vs 6.87 s contraction) because the
+   dense small-M (`mmat=36`) complex GEMM sees a mostly-zero weight matrix.
+   The practical next step is a custom sparse/k-resolved CUDA/OpenACC kernel
+   (or batched sparse columns) rather than dense cuBLAS. The tetrahedron
+   branch still keeps the full `el_ph_abs` table and is not GPU-accelerated.
+2. **`epic.x` remaining I/O.** The two-pass read of `epa.k` remains. External
+   `.epa.eig` lookup is now hashed per rank, and MPI q assignment is greedy
+   by `nksqtot`, but the large unformatted payload read is still serial per
+   rank and could be streamed or use pre-indexed record offsets.
 3. **Per-pair symmetry transform and Gaussian tables.** `symdyn_munu_new`
    still runs on the host once per `(jj,kk)` pair, and `gauss_ee` is not
    chunked/compressed into sparse lists; a practical Gaussian cutoff and
    batched symmetry contraction are the next algorithmic opportunities.
-4. **`tau.epic.x` memory/work.** The full `tdf(3,3,nlines,nmu)` array is
-   materialized and read again; the integrand can be accumulated directly
-   into `sigma/sigS/bigK`. `gavg_lr_v/c` duplicate the `gavg` tables only to
-   subtract them once. All `nmu`-sized tensors are held simultaneously even
-   though each mu sample is independent; streaming one mu at a time would
-   reduce memory and improve cache reuse. List-directed reads of large
-   `epic.g2`/`epic.invq2` files are also a setup cost; OpenMP only
-   parallelizes the per-mu compute, not file I/O.
+4. **`tau.epic.x` remaining memory/I/O.** The full `tdf` and duplicate
+   `gavg_lr_*` tables are removed, but `fe`, `feminusone`, `neg_dfde`, and
+   `tau` remain `O(nlines*nmu)` and are all held simultaneously.
+   Per-mu streaming would reduce peak memory/cache pressure. Formatted reads
+   of large `epic.g2`/`epic.invq2` files are still serial and list-directed;
+   OpenMP only parallelizes per-mu compute (plus the streamed `invq2`
+   subtraction).
 5. **`frohlich.x` matching and memory.** The serial similarity-matching pass
    (and its tiny `nmesh` matrices) remains the critical path for large
    `nmesh`; the precompute buffers `z_s`/`w2_s`/`inveps_s` scale as

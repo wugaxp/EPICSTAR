@@ -248,10 +248,11 @@ the condensed sequence is:
   once per rank (`build_ext_eig_hash`/`find_ext_eig`) with the original
   first-duplicate and wrapped-distance semantics; the old linear scan is kept
   only as a boundary fallback. This removes the O(nq*nk*nk_ext) scan.
-- The Gaussian OpenACC path copies `el_ph_mat`/`bpair` once per q/window
-  (`!$acc data copyin ... create(el_ph_abs_chunk)`) and reuses the chunk
-  device buffer with `update host`; the full matrix is no longer transferred
-  for every k-chunk/jj-block.
+- The Gaussian OpenACC path copies the active-window slice `el_ph_win`
+  once per q/window (`!$acc data copyin ... create(el_ph_abs_chunk)`) and
+  reuses the chunk device buffer with `update host`; the full matrix is no
+  longer transferred for every k-chunk/jj-block, and only the active band
+  window is copied (see the 2026-12-27 follow-up below).
 - MPI q assignment uses deterministic online greedy scheduling by
   `nksqtot`: all ranks read the same q header and agree on the least-loaded
   owner before reading payload. For the real x=0 q8 production case
@@ -271,6 +272,36 @@ the condensed sequence is:
   while `x>0.30` uses the unstrained 64-atom high-Ge fit
   `dV_h(x)=0.20130368 x^2 - 0.34248702 x + 0.81052670 eV` (x=0.30/0.50/0.70/
   0.85 points; raw RMSE 0.0027 eV).
+
+### Local follow-up (2026-12-27 working tree)
+
+- **Packed active-band transfer.** `epic.f90` packs only the current window's
+  `nsubbnd^2 * nksqtot * nmodes` band slice into `el_ph_win` before OpenACC
+  copies in both Gaussian and tetrahedron builds. For the 8-band q8 Si test
+  (windows 1-4 and 5-8) this reduces the device transfer by 4x versus copying
+  the full `el_ph_mat` twice; smoke and q8 outputs are bitwise identical to
+  the previous host path.
+- **Optional cuBLAS GPU contraction.** `EPIC_USE_GPU_CONTRACT=1` enables an
+  OpenACC weight builder plus cuBLAS `zgemm` accumulation in the device
+  `sum_dev` array, avoiding host `zgemv` and the host weight copy. On the
+  x=0 q8 production input (`vca000`, 29 q blocks, `ndemax=32`, 8 bands,
+  4 OpenMP threads on RTX 2060 SUPER), GPU contraction produced output files
+  bitwise identical to the host path; measured contraction was 30.44 s
+  (wall 36.1 s). On the same input with 48 host OpenMP threads the host
+  `zgemv` path took 6.87 s contraction (wall 11.0 s). The GPU option is
+  therefore opt-in, not default: the dense `mmat=36` complex GEMM multiplies
+  a mostly-sparse weight matrix, and a custom sparse/k-resolved kernel (or
+  lower-level CUDA contraction) is required to beat 48-core host BLAS.
+- **`tau.epic.x` memory reduction.** The transport distribution is fused
+  into the conductivity/Seebeck/thermal moment loop; the full
+  `tdf(3,3,nlines,nmu)` array is no longer allocated or read back. The
+  duplicate `gavg_lr_v/gavg_lr_c` tables are removed by streaming
+  `epic.invq2` subtraction directly into `gavg_v/gavg_c`; `invq2` is read
+  only when the Frohlich correction is active. Verified bitwise identical
+  outputs on the Si benchmark for `eph`, `crta`, `eph-alloy`, and a
+  Frohlich `.froh` run. Remaining memory is `O(nlines*nmu)` for `fe`,
+  `feminusone`, `neg_dfde`, and `tau`; I/O and per-mu streaming are still
+  serial/unimplemented boundaries (see `docs/AUDIT.md` section 3.3).
 
 ## Validation and limitations
 

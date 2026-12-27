@@ -44,9 +44,13 @@
 !     .epic.g2/.epic.invq2 headers is written in cm^-1 as the q-point
 !     average of sqrt(w2) per branch.
 !   * OpenACC directives (compiled by dm-qe with -acc) offload the
-!     electronic Gaussian table and the el_ph_abs table build.  The
-!     dominant scattering sum stays on the host because it calls
-!     symdyn_munu_new for each energy pair.
+!     electronic Gaussian table, the packed active-window band slice
+!     (el_ph_win), and the el_ph_abs table build.  symdyn_munu_new still
+!     runs on the host once per energy pair.  The optional
+!     EPIC_USE_GPU_CONTRACT=1 path additionally builds weight columns on
+!     the device and contracts them with cuBLAS zgemm into a device pair
+!     accumulator; it is opt-in because dense small-M GEMM can be slower
+!     than a many-core host BLAS path (see README_DMQE.md / AUDIT.md).
 !   * Gaussian mode uses a memory-bounded k/jj-blocked reduction.  The
 !     temporary el_ph_abs chunk, accumulated pair matrices, and per-thread
 !     zgemv weight vectors are sized from EPIC_MAX_MEM_MB (default 1024 MB,
@@ -54,11 +58,11 @@
 !     sizes.  The (isub,jsub,ik) complex-weight contraction uses BLAS
 !     zgemv unless EPIC_USE_BLAS=0 selects the direct sparse fallback.
 !   * Compiling with MPI (dm-qe's standard -D__MPI build) distributes the
-!     irreducible q blocks round-robin across MPI ranks; rank 0 reads and
-!     broadcasts the standard-input control values, non-owners skip the
-!     large q payload records, and gavg/gavg_lr/v1/F are summed with
-!     MPI_ALLREDUCE before rank 0 writes the output files.  All ranks must
-!     be launched with the same working directory and input file.
+!     irreducible q blocks with deterministic greedy scheduling by nksqtot;
+!     rank 0 reads and broadcasts the standard-input control values,
+!     non-owners skip the large q payload records, and gavg/gavg_lr/v1/F
+!     are summed with MPI_ALLREDUCE before rank 0 writes the output files.
+!     All ranks must be launched with the same working directory and input.
 !   * OpenMP threads and MPI ranks may be combined; set
 !     OPENBLAS_NUM_THREADS=1 (or MKL_NUM_THREADS=1) when using host BLAS
 !     from inside the OpenMP loop to avoid oversubscription.
@@ -264,6 +268,9 @@ program epic
 #ifdef __MPI
   use mpi
 #endif
+#ifdef __CUDA
+  use cublas_v2
+#endif
   implicit none
 
   integer, parameter :: nwin = 2
@@ -302,6 +309,11 @@ program epic
   integer :: epic_max_mem_mb, epic_use_blas_int, epic_threads
   integer :: env_status, env_ios
   logical :: epic_use_blas, epic_verbose
+  logical :: gpu_contract, cublas_ready
+  integer :: cublas_istat
+#ifdef __CUDA
+  type(cublasHandle) :: hblas
+#endif
   integer :: mpi_rank, mpi_size, mpi_ierr, nreduce
   real(dp) :: prof_t0, prof_t1, prof_hash_total, prof_match_total
 
@@ -334,6 +346,7 @@ program epic
   real(dp), allocatable :: rtau(:,:,:)
   complex(dp), pointer :: u(:,:)
   complex(dp), allocatable :: el_ph_mat(:,:,:,:)
+  complex(dp), allocatable :: el_ph_win(:,:,:,:)
   complex(dp), allocatable :: el_ph_abs(:,:,:,:,:)
   complex(dp), allocatable :: el_ph_sum(:,:)
   integer(8), allocatable :: q_load(:)
@@ -353,6 +366,9 @@ program epic
   epic_max_mem_mb = 1024
   epic_use_blas = .true.
   epic_verbose = .false.
+  gpu_contract = .false.
+  cublas_ready = .false.
+  cublas_istat = 0
   call get_environment_variable('EPIC_MAX_MEM_MB', env_buf, status=env_status)
   if (env_status == 0) then
     read(env_buf, *, iostat=env_ios) epic_use_blas_int
@@ -368,6 +384,20 @@ program epic
     read(env_buf, *, iostat=env_ios) epic_use_blas_int
     if (env_ios == 0) epic_verbose = (epic_use_blas_int /= 0)
   end if
+#ifdef __CUDA
+  ! On CUDA builds the optional cuBLAS zgemm contraction is enabled with
+  ! EPIC_USE_GPU_CONTRACT=1.  It is opt-in because on small-M dense complex
+  ! products the host OpenMP/MKL zgemv path can be faster when many CPU
+  ! cores are available; EPIC_USE_BLAS=0 or cublasCreate failure also
+  ! selects the host path.
+  gpu_contract = .false.
+  call get_environment_variable('EPIC_USE_GPU_CONTRACT', env_buf, status=env_status)
+  if (env_status == 0) then
+    read(env_buf, *, iostat=env_ios) epic_use_blas_int
+    if (env_ios == 0) gpu_contract = (epic_use_blas_int /= 0)
+  end if
+  if (.not. epic_use_blas) gpu_contract = .false.
+#endif
 #ifdef _OPENMP
   epic_threads = max(1, omp_get_max_threads())
 #else
@@ -795,25 +825,39 @@ program epic
             F(kk,ii) = F(kk,ii) + gauss_ep(ll,kk,1,1,1)*wq(iq)
           end do
         end do
+        ! Pack only the active band window into a contiguous host slice
+        ! before any OpenACC copy.  The full el_ph_mat still has all bands
+        ! required by other windows, but only nsub^2*nk*nmodes elements are
+        ! transferred to the device for this window.
+        allocate(el_ph_win(nsubbnd(ii), nsubbnd(ii), nksqtot, nmodes))
+        do ll = 1, nmodes
+          do ik = 1, nksqtot
+            do isub = 1, nsubbnd(ii)
+              ibnd = isub + bpair(1,ii) - 1
+              do jsub = 1, nsubbnd(ii)
+                jbnd = jsub + bpair(1,ii) - 1
+                el_ph_win(jsub, isub, ik, ll) = el_ph_mat(jbnd, ibnd, ik, ll)
+              enddo
+            enddo
+          enddo
+        enddo
         ! Gaussian mode uses a memory-bounded, BLAS-based helper; the
         ! tetrahedron path keeps the full k table because tetrahedra
         ! address arbitrary vertices.  Both paths are OpenMP-safe.
         if (use_tetra) then
           allocate(el_ph_abs(nmodes, nmodes, nsubbnd(ii), nsubbnd(ii), nksqtot))
-          !$acc data copyin(el_ph_mat) copyout(el_ph_abs)
-          !$acc parallel loop collapse(3) present(el_ph_mat,el_ph_abs) private(ibnd,jbnd)
+          !$acc data copyin(el_ph_win) copyout(el_ph_abs)
+          !$acc parallel loop collapse(3) present(el_ph_win,el_ph_abs) private(ibnd,jbnd)
           do jpert = 1, nmodes
             do ipert = 1, nmodes
               do ik = 1, nksqtot
                 !$acc loop seq
                 do isub = 1, nsubbnd(ii)
-                  ibnd = isub + bpair(1,ii) - 1
                   !$acc loop seq
                   do jsub = 1, nsubbnd(ii)
-                    jbnd = jsub + bpair(1,ii) - 1
                     el_ph_abs(ipert, jpert, jsub, isub, ik) =  &
-                          conjg(el_ph_mat(jbnd, ibnd, ik, ipert)) &
-                        * el_ph_mat(jbnd, ibnd, ik, jpert)
+                          conjg(el_ph_win(jsub, isub, ik, ipert)) &
+                        * el_ph_win(jsub, isub, ik, jpert)
                   enddo
                 enddo
               enddo
@@ -825,6 +869,7 @@ program epic
         else
           call gaussian_scatter_window(ii, iq)
         end if
+        deallocate(el_ph_win)
         if (allocated(gauss_ee)) deallocate(gauss_ee)
       enddo ! nwin
     endif
@@ -928,7 +973,7 @@ program epic
   endif ! mpi_rank == 0
 
   if (mpi_rank == 0 .and. epic_verbose) then
-    write(6, '("    profile: external hash = ",f10.4," s, external match = ",f10.4," s, gaussian build = ",f10.4," s, host contraction = ",f10.4," s, symmetry block = ",f10.4," s")') &
+    write(6, '("    profile: external hash = ",f10.4," s, external match = ",f10.4," s, gaussian build = ",f10.4," s, contraction = ",f10.4," s, symmetry block = ",f10.4," s")') &
         prof_hash_total, prof_match_total, prof_build_time, prof_contract_time, prof_sym_time
   end if
 
@@ -945,6 +990,12 @@ program epic
   if (allocated(lgamma_iq)) deallocate(lgamma_iq)
   if (allocated(tetra)) deallocate(tetra)
   if (allocated(wlsm)) deallocate(wlsm)
+#ifdef __CUDA
+  if (cublas_ready) then
+    cublas_istat = cublasDestroy(hblas)
+    cublas_ready = .false.
+  end if
+#endif
 
 #ifdef __MPI
   call MPI_FINALIZE(mpi_ierr)
@@ -968,15 +1019,21 @@ contains
     integer :: ipert, jpert, ll, mu, vu, ibnd, jbnd
     integer :: budget_bytes, usable_bytes, bytes_per_k, bytes_per_jj
     integer :: nthreads_est
+    integer :: ncols_max, pair_batch, nmax_pairs, npairs_active
+    integer :: pair_base, nbp, p, pair_idx, col_g, row_g
     real(dp) :: weight0_l, weight, weight1, weight2, wmnkq
     real(dp) :: vtmp1_l, el_ph_lr_l, factor_l, gbuf_l
-    real(dp) :: budget_r, usable_r, bpk_r, bpj_r
+    real(dp) :: budget_r, usable_r, bpk_r, bpj_r, max_w_bytes
     complex(dp) :: c_one, c_zero
+    logical :: use_gpu_here
     complex(dp), allocatable :: el_ph_abs_chunk(:,:,:,:,:)
     complex(dp), allocatable :: sum_blk(:,:,:,:)
+    complex(dp), allocatable :: wmat(:,:), sum_dev(:,:)
     complex(dp), allocatable :: wcol(:)
     complex(dp), allocatable :: el_ph_sum_t(:,:)
     real(dp), allocatable :: vtmp1_blk(:,:), lr_blk(:,:)
+    real(dp), allocatable :: vtmp1_dev(:), lr_dev(:)
+    integer, allocatable :: pair_jj_list(:), pair_kk_list(:)
     real(dp) :: t_sym0, t_sym1, t_build0, t_build1, t_contract0, t_contract1
 
     ne_win = ne(ii_win)
@@ -1014,24 +1071,59 @@ contains
     usable_bytes = int(min(usable_r, dble(huge(1))), kind=4)
     bytes_per_k = int(min(dble(nkchunk) * bpk_r, dble(huge(1))), kind=4)
     bytes_per_jj = int(min(dble(nb_jj) * bpj_r, dble(huge(1))), kind=4)
+    use_gpu_here = gpu_contract .and. epic_use_blas
+#ifdef __CUDA
+    if (use_gpu_here .and. .not. cublas_ready) then
+      cublas_istat = cublasCreate(hblas)
+      if (cublas_istat /= 0) then
+        write(0,'("warning: cuBLAS handle creation failed; falling back to host contraction")')
+        gpu_contract = .false.
+        use_gpu_here = .false.
+      else
+        cublas_ready = .true.
+      end if
+    end if
+#else
+    use_gpu_here = .false.
+#endif
+    ncols_max = ncols_per_k * nkchunk
+    nmax_pairs = max(1, nb_jj * nom)
+    pair_batch = 1
+    if (use_gpu_here) then
+      ! Cap the device weight batch at 256 MB (or 25% of EPIC_MAX_MEM_MB)
+      ! without changing the k-chunk geometry.
+      max_w_bytes = min(256.0_dp * 1024.0_dp * 1024.0_dp, 0.25_dp * usable_r)
+      pair_batch = max(1, int(max_w_bytes / (dble(ncols_max) * 16.0_dp)))
+      pair_batch = min(pair_batch, max(1, nb_jj * nom))
+    end if
     if (mpi_rank == 0 .and. epic_verbose) then
       write(6, '("    gaussian workspace: budget=",i0," MB, kchunk=",i0,' // &
-               '"/",i0,", jjblock=",i0,"/",i0,", blas=",l1)') &
-          epic_max_mem_mb, nkchunk, nksqtot, nb_jj, ne_win, epic_use_blas
+               '"/",i0,", jjblock=",i0,"/",i0,", blas=",l1,", gpu=",l1,", pairbatch=",i0)') &
+          epic_max_mem_mb, nkchunk, nksqtot, nb_jj, ne_win, epic_use_blas, &
+          use_gpu_here, pair_batch
     end if
 
     allocate(el_ph_abs_chunk(nmodes, nmodes, nsub, nsub, nkchunk))
     allocate(sum_blk(nmodes, nmodes, nb_jj, nom))
     allocate(vtmp1_blk(nb_jj, nom))
     allocate(lr_blk(nb_jj, nom))
+    allocate(pair_jj_list(nmax_pairs), pair_kk_list(nmax_pairs))
+    allocate(wmat(1,1), sum_dev(1,1), vtmp1_dev(1), lr_dev(1))
+    if (use_gpu_here) then
+      deallocate(wmat, sum_dev, vtmp1_dev, lr_dev)
+      allocate(wmat(ncols_max, pair_batch))
+      allocate(sum_dev(mmat, nmax_pairs))
+      allocate(vtmp1_dev(nmax_pairs), lr_dev(nmax_pairs))
+    end if
 
     weight0_l = wq(iq_win) * wspin
 
-    ! Keep el_ph_mat resident on the device for the whole q/window call and
-    ! reuse the chunk buffer.  Only the small el_ph_abs chunk is copied back
-    ! to the host for the BLAS contraction; the full matrix is not copied
-    ! once per k-chunk/jj-block as in the initial OpenACC path.
-    !$acc data copyin(el_ph_mat,bpair) create(el_ph_abs_chunk)
+    ! Keep the active-band el_ph_win slice resident on the device for the
+    ! whole q/window call and reuse the chunk buffer.  In host mode the
+    ! small el_ph_abs chunk is copied back for BLAS; in GPU mode it stays
+    ! on the device and cuBLAS contracts batches of (jj,kk) weight columns.
+    !$acc data copyin(el_ph_win,gauss_ee,wk,ikks,ikqs) &
+    !$acc&     create(el_ph_abs_chunk,wmat,sum_dev,vtmp1_dev,lr_dev,pair_jj_list,pair_kk_list)
 
     do jj0 = 1, ne_win, nb_jj
       jj_end = min(jj0 + nb_jj - 1, ne_win)
@@ -1039,43 +1131,74 @@ contains
       sum_blk = (0.0_dp, 0.0_dp)
       vtmp1_blk = 0.0_dp
       lr_blk = 0.0_dp
+      if (use_gpu_here) then
+        ! Zero the device accumulator and enumerate only the active (jj,kk)
+        ! pairs for this jj block.
+        !$acc parallel loop collapse(2) present(sum_dev)
+        do col_g = 1, nmax_pairs
+          do row_g = 1, mmat
+            sum_dev(row_g, col_g) = c_zero
+          end do
+        end do
+        npairs_active = 0
+        do jj_local = 1, nb_cur
+          jj_glob = jj0 + jj_local - 1
+          kk_lo = max(ndemax + 1 - jj_glob, 1)
+          kk_hi = min(2 * ndemax - 1, nemax + ndemax)
+          do kk = kk_lo, kk_hi
+            npairs_active = npairs_active + 1
+            pair_jj_list(npairs_active) = jj_local
+            pair_kk_list(npairs_active) = kk
+          end do
+        end do
+        ! Zero the per-pair scalar accumulators on the device and publish the
+        ! active pair index lists for the GPU weight builder.
+        !$acc parallel loop present(vtmp1_dev,lr_dev)
+        do pair_idx = 1, nmax_pairs
+          vtmp1_dev(pair_idx) = 0.0_dp
+          lr_dev(pair_idx) = 0.0_dp
+        end do
+        !$acc update device(pair_jj_list,pair_kk_list)
+      end if
 
       do nk0 = 1, nksqtot, nkchunk
         nk1 = min(nk0 + nkchunk - 1, nksqtot)
         nkc = nk1 - nk0 + 1
         ncols_k = ncols_per_k * nkc
 
-        ! Build el_ph_abs for this contiguous k chunk only.
+        ! Build el_ph_abs for this contiguous k chunk only from the packed
+        ! active-band slice.
         t_build0 = wall_time()
-        !$acc parallel loop collapse(3) present(el_ph_mat,el_ph_abs_chunk,bpair) &
-        !$acc   private(ibnd,jbnd,ik)
+        !$acc parallel loop collapse(3) present(el_ph_win,el_ph_abs_chunk) &
+        !$acc   private(ik)
         do jpert = 1, nmodes
           do ipert = 1, nmodes
             do ikc = 1, nkc
               ik = nk0 + ikc - 1
               !$acc loop seq
               do isub = 1, nsub
-                ibnd = isub + bpair(1, ii_win) - 1
                 !$acc loop seq
                 do jsub = 1, nsub
-                  jbnd = jsub + bpair(1, ii_win) - 1
                   el_ph_abs_chunk(ipert, jpert, jsub, isub, ikc) = &
-                        conjg(el_ph_mat(jbnd, ibnd, ik, ipert)) &
-                      * el_ph_mat(jbnd, ibnd, ik, jpert)
+                        conjg(el_ph_win(jsub, isub, ik, ipert)) &
+                      * el_ph_win(jsub, isub, ik, jpert)
                 end do
               end do
             end do
           end do
         end do
-        !$acc update host(el_ph_abs_chunk)
+        if (.not. use_gpu_here) then
+          !$acc update host(el_ph_abs_chunk)
+        end if
         t_build1 = wall_time()
         prof_build_time = prof_build_time + (t_build1 - t_build0)
 
-        ! Accumulate all (jj,kk) pairs for this k chunk.  Different jj rows
-        ! are disjoint, so each thread writes only its own sum_blk/vtmp1/lr
-        ! slices.  The k-chunk accumulation order is sequential, preserving
-        ! the reference summation order across chunks.
+        ! Accumulate all (jj,kk) pairs for this k chunk.  The host path
+        ! keeps the original per-thread zgemv loop; the GPU path builds
+        ! batched weight columns and calls cuBLAS zgemm directly into the
+        ! device sum_dev accumulator.
         t_contract0 = wall_time()
+        if (.not. use_gpu_here) then
         !$omp parallel default(shared) &
         !$omp private(jj_local, jj_glob, kk, kk_lo, kk_hi, ikc, ik, ikk, ikq, &
         !$omp         isub, jsub, ipert, jpert, weight, weight1, weight2, &
@@ -1141,9 +1264,124 @@ contains
         !$omp end do
         if (allocated(wcol)) deallocate(wcol)
         !$omp end parallel
+        else
+          ! GPU contraction: build the complex weight columns directly on the
+          ! device (one OpenACC parallel iteration per active (jj,kk) pair),
+          ! then accumulate A(mmat,ncols_k) * W(ncols_k,nbp) into sum_dev
+          ! with cuBLAS zgemm.  The host only supplies the small pair list;
+          ! no dense host W construction or host->device weight copy occurs.
+          do pair_base = 1, npairs_active, pair_batch
+            nbp = min(pair_batch, npairs_active - pair_base + 1)
+            ! The innermost jsub loop is the contiguous W column index, so
+            ! collapse(4) gives coalesced complex writes and reuses the
+            ! gauss_ee(jsub,ikq,*) values within each (p,ikc,isub) lane.
+            !$acc parallel loop collapse(4) present(gauss_ee,wk,ikks,ikqs,wmat, &
+            !$acc&   pair_jj_list,pair_kk_list) &
+            !$acc&   private(pair_idx, jj_local, kk, jj_glob, ik, ikk, ikq, &
+            !$acc&           col_g, weight, weight1, weight2, wmnkq)
+            do p = 1, nbp
+              do ikc = 1, nkc
+                do isub = 1, nsub
+                  do jsub = 1, nsub
+                    pair_idx = pair_base + p - 1
+                    jj_local = pair_jj_list(pair_idx)
+                    kk = pair_kk_list(pair_idx)
+                    jj_glob = jj0 + jj_local - 1
+                    ik = nk0 + ikc - 1
+                    ikk = ikks(ik)
+                    ikq = ikqs(ik)
+                    col_g = (ikc - 1) * ncols_per_k + &
+                            (isub - 1) * nsub + jsub
+                    weight = weight0_l * wk(ikk)
+                    wmat(col_g, p) = c_zero
+                    if (gauss_ee(isub, ikk, jj_glob) > 0.0_dp) then
+                      weight1 = weight * gauss_ee(isub, ikk, jj_glob)
+                      weight2 = weight * gauss_ee(isub, ikk, kk + jj_glob - ndemax)
+                      if (gauss_ee(jsub, ikq, kk + jj_glob - ndemax) > 0.0_dp) then
+                        wmnkq = weight1 * &
+                            gauss_ee(jsub, ikq, kk + jj_glob - ndemax) + &
+                            weight2 * gauss_ee(jsub, ikq, jj_glob)
+                        wmat(col_g, p) = cmplx(wmnkq, 0.0_dp, dp)
+                      end if
+                    end if
+                  end do
+                end do
+              end do
+            end do
+            !$acc end parallel loop
+            ! Reduce vtmp1 from the completed real weight columns (column
+            ! order matches the host summation order) and accumulate the
+            ! long-range weight once per pair.
+            !$acc parallel loop present(gauss_ee,wk,ikks,ikqs,wmat, &
+            !$acc&   vtmp1_dev,lr_dev,pair_jj_list,pair_kk_list) &
+            !$acc&   private(pair_idx, jj_local, kk, jj_glob, ikc, ik, ikk, ikq, &
+            !$acc&           isub, col_g, weight, weight1, weight2, &
+            !$acc&           vtmp1_l, el_ph_lr_l)
+            do p = 1, nbp
+              pair_idx = pair_base + p - 1
+              jj_local = pair_jj_list(pair_idx)
+              kk = pair_kk_list(pair_idx)
+              jj_glob = jj0 + jj_local - 1
+              vtmp1_l = 0.0_dp
+              do col_g = 1, ncols_k
+                vtmp1_l = vtmp1_l + dble(wmat(col_g, p))
+              end do
+              el_ph_lr_l = 0.0_dp
+              do ikc = 1, nkc
+                ik = nk0 + ikc - 1
+                ikk = ikks(ik)
+                ikq = ikqs(ik)
+                weight = weight0_l * wk(ikk)
+                do isub = 1, nsub
+                  if (gauss_ee(isub, ikk, jj_glob) > 0.0_dp) then
+                    weight1 = weight * gauss_ee(isub, ikk, jj_glob)
+                    weight2 = weight * gauss_ee(isub, ikk, kk + jj_glob - ndemax)
+                    if (gauss_ee(isub, ikq, kk + jj_glob - ndemax) > 0.0_dp) then
+                      el_ph_lr_l = el_ph_lr_l + weight1 * &
+                          gauss_ee(isub, ikq, kk + jj_glob - ndemax) + &
+                          weight2 * gauss_ee(isub, ikq, jj_glob)
+                    end if
+                  end if
+                end do
+              end do
+              vtmp1_dev(pair_idx) = vtmp1_dev(pair_idx) + vtmp1_l
+              lr_dev(pair_idx) = lr_dev(pair_idx) + el_ph_lr_l
+            end do
+            !$acc end parallel loop
+#ifdef __CUDA
+            !$acc host_data use_device(el_ph_abs_chunk, wmat, sum_dev)
+            cublas_istat = cublasZgemm(hblas, CUBLAS_OP_N, CUBLAS_OP_N, &
+                mmat, nbp, ncols_k, c_one, el_ph_abs_chunk(1,1,1,1,1), &
+                mmat, wmat(1,1), ncols_max, c_one, &
+                sum_dev(1,pair_base), mmat)
+            !$acc end host_data
+            if (cublas_istat /= 0) then
+              write(0,'("cublasZgemm failed with code ",i0)') cublas_istat
+              stop 1
+            end if
+#endif
+          end do
+        end if
         t_contract1 = wall_time()
         prof_contract_time = prof_contract_time + (t_contract1 - t_contract0)
       end do ! k chunks
+      if (use_gpu_here) then
+        ! Bring the completed pair matrices back once per jj block and
+        ! scatter them into the host sum_blk layout used by symmetry.
+        !$acc update host(sum_dev,vtmp1_dev,lr_dev)
+        do pair_idx = 1, npairs_active
+          jj_local = pair_jj_list(pair_idx)
+          kk = pair_kk_list(pair_idx)
+          vtmp1_blk(jj_local, kk) = vtmp1_dev(pair_idx)
+          lr_blk(jj_local, kk) = lr_dev(pair_idx)
+          do jpert = 1, nmodes
+            do ipert = 1, nmodes
+              sum_blk(ipert, jpert, jj_local, kk) = &
+                  sum_dev((jpert - 1) * nmodes + ipert, pair_idx)
+            end do
+          end do
+        end do
+      end if
 
       ! Symmetrize and contract each pair once after all k chunks have been
       ! accumulated, parallelized over the independent (jj,kk) pairs.
@@ -1203,6 +1441,7 @@ contains
     deallocate(sum_blk)
     deallocate(vtmp1_blk)
     deallocate(lr_blk)
+    deallocate(wmat, sum_dev, vtmp1_dev, lr_dev, pair_jj_list, pair_kk_list)
     ! Keep host/device memory bounded between q/window calls.
     if (mpi_rank == 0 .and. epic_verbose) then
       write(6, '("    gaussian workspace released: ",i0," B (budget ",i0," B)")') &

@@ -94,7 +94,7 @@
   !
   ! OpenMP note: the independent chemical-potential sample loops (Fermi/Bose
   ! functions, carrier/screening densities, invtau, Frohlich/impurity rates,
-  ! tau, tdf and transport moments) are parallelized with OMP_NUM_THREADS.
+  ! tau and transport moments) are parallelized with OMP_NUM_THREADS.
   ! Each m sample writes only its own array slice, so results are independent
   ! of the thread count; file I/O and output remain serial.
   !
@@ -141,7 +141,7 @@
     real(dp), parameter :: h2b2me           = hbar ** 2 * electronvolt_si * 0.5d0 / electronmass_si ! hbar^2/2/m_e in eV.m^2
 
     logical                                 :: crta, epic
-    logical                                 :: lfroh,thomasfermi, impurity, fixed_imp, fixed_n, rm_lr
+    logical                                 :: lfroh,thomasfermi, impurity, fixed_imp, fixed_n
     logical                                 :: alloy
     integer                                 :: file_unit, file_unit2
     integer                                 :: io
@@ -167,7 +167,7 @@
     real(dp)                                :: gs, temp, temp1, invT, beta, volume
     real(dp)                                :: mu1, mu2, dmu, scissor
     real(dp)                                :: n_carrier, n_upper, n_lower
-    real(dp)                                :: en_mu, en_mu2
+    real(dp)                                :: en_mu, en_mu2, tdf_val
     real(dp)                                :: covxy, covxy2, varxx, xbar, ybar, y2bar, slope, slope2,factor2
     real(dp)                                :: ev, dev, ec, dec, Eg, e_eff
     real(dp)                                :: enmin, enmax, de_dos
@@ -182,9 +182,7 @@
     real(dp), dimension(:,:),   allocatable :: fe, feminusone, neg_dfde, tau, invtau_imp
     real(dp), dimension(:,:),   allocatable :: invtau_alloy
     real(dp), dimension(:,:,:), allocatable :: gavg_v, gavg_c, invtau, weavg_v, weavg_c, neavg_v, neavg_c
-    real(dp), dimension(:,:,:), allocatable :: gavg_lr_v, gavg_lr_c
     real(dp), dimension(:,:,:), allocatable :: sigxx
-    real(dp), dimension(:,:,:,:), allocatable :: tdf
     real(dp), dimension(:,:),   allocatable :: inv_sigma
     real(dp), dimension(:,:,:), allocatable :: mob, mob_e, mob_h
     real(dp), dimension(:,:,:), allocatable :: sigma, sigS, bigK
@@ -255,7 +253,6 @@
     thomasfermi = .false.
     impurity = .false.
     fixed_imp = .false.
-    rm_lr = .false.
     if (trim(base_type) .eq. 'crta') then
        crta = .true.
        epic = .false.
@@ -279,8 +276,10 @@
        write(0,*) 'alloy scattering is not available in CRTA mode'
        stop 1
     end if
-    ! CRTA uses tdf = sigxx (BoltzTraP sigma/tau): sigma, mobility, PF and
-    ! kappa_e are then per unit relaxation time; Seebeck is tau-independent.
+    ! CRTA uses the BoltzTraP sigma/tau distribution directly: sigma,
+    ! mobility, PF and kappa_e are then per unit relaxation time; Seebeck is
+    ! tau-independent.  The transport distribution is fused into the moment
+    ! integration below, so no full tdf(nd,nd,nlines,nmu) array is materialised.
     tau_note = ''
     if (crta) tau_note = ' per unit tau (multiply by tau in s)'
 
@@ -425,7 +424,6 @@
     allocate(en      (nlines))
     allocate(dos     (nlines))
     allocate(sigxx   (3,3,nlines))
-    allocate(tdf     (nd,nd,nlines,nmu))
     allocate(en_bin  (nlines))
     allocate(fe      (nlines,nmu))
     allocate(feminusone(nlines,nmu))
@@ -628,46 +626,14 @@
       end do
       close(file_unit)
       write(6,*) "epic.g2 file read"
-      open(file_unit,file=trim(prefix)//'epic.invq2',form='formatted',&
-           status='old',iostat=io)
-      rm_lr = (io == 0)
-      if (rm_lr) then
-         read(file_unit,*) ! dummy number of window (2 for c+v), number of phonon branches
-         read(file_unit,*) ! valence band edge, bin size (negative), number of bins
-         read(file_unit,*) ! conduction band edge, bin size (negative), number of bins
-         read(file_unit,*) ! average phonon frequency
-
-         if (.not. allocated(gavg_tmp)) allocate(gavg_tmp(nmodes))
-         allocate(gavg_lr_v(nmodes,ndegrid,nev))
-         allocate(gavg_lr_c(nmodes,ndegrid,nec))
-         gavg_tmp = zero 
-         gavg_lr_v= zero 
-         gavg_lr_c= zero 
-         do i = 1, nev
-            do j = 1, ndegrid
-               read(file_unit,*) dummyi, ii, jj, (gavg_tmp(nu),nu=1,nmodes)
-               gavg_lr_v(:,jj,ii) = gavg_tmp(:)
-            end do
-         end do
-         do i = 1, nec
-            do j = 1, ndegrid
-               read(file_unit,*) dummyi, ii, jj, (gavg_tmp(nu),nu=1,nmodes)
-               gavg_lr_c(:,jj,ii) = gavg_tmp(:)
-            end do
-         end do
-         close(file_unit)
-         write(6,*) "epic.invq2 file read"
-      end if
     end if
 
     if (lfroh .and. epic) then
       ! The analytic Frohlich term replaces the long-range LO part of g2,
-      ! which is subtracted using prefix.epic.invq2.  Without that file the
-      ! LO coupling would be counted twice.
-      if (.not. rm_lr) then
-         write(0,*) 'Frohlich correction requires ', trim(prefix)//'epic.invq2'
-         stop 1
-      end if
+      ! which is subtracted using prefix.epic.invq2.  The subtraction is
+      ! streamed directly into gavg_v/gavg_c so no duplicate long-range
+      ! gavg_lr_v/gavg_lr_c tables are allocated.  Without invq2 the LO
+      ! coupling would be counted twice.
       write(6,*) 'Frohlich correction included'
       file_unit = 103
       open(file_unit,file=trim(frohname),form='formatted',&
@@ -685,22 +651,33 @@
       if (eps_r <= zero) then
          stop 'invalid dielectric constant in Frohlich .froh file'
       end if
-      if (epic .and. rm_lr) then
-         do i = 1, nev
-            do j = 1, ndegrid
-               do nu = 1, nmodes
-                  gavg_v(nu,j,i) = gavg_v(nu,j,i) - gavg_lr_v(nu,j,i) * c2froh(nu)
-               end do
-            end do
-         end do
-         do i = 1, nec
-            do j = 1, ndegrid
-               do nu = 1, nmodes
-                  gavg_c(nu,j,i) = gavg_c(nu,j,i) - gavg_lr_c(nu,j,i) * c2froh(nu)
-               end do
-            end do
-         end do
+      ! Read the long-range table and subtract it immediately using the
+      ! .froh coefficients while they still have their tabulated units.
+      open(file_unit,file=trim(prefix)//'epic.invq2',form='formatted',&
+           status='old',iostat=io)
+      if (io /= 0) then
+         write(0,*) 'Frohlich correction requires ', trim(prefix)//'epic.invq2'
+         stop 1
       end if
+      read(file_unit,*) ! dummy number of window (2 for c+v), number of phonon branches
+      read(file_unit,*) ! valence band edge, bin size (negative), number of bins
+      read(file_unit,*) ! conduction band edge, bin size (negative), number of bins
+      read(file_unit,*) ! average phonon frequency
+      if (.not. allocated(gavg_tmp)) allocate(gavg_tmp(nmodes))
+      do i = 1, nev
+         do j = 1, ndegrid
+            read(file_unit,*) dummyi, ii, jj, (gavg_tmp(nu),nu=1,nmodes)
+            gavg_v(:,jj,ii) = gavg_v(:,jj,ii) - gavg_tmp(:) * c2froh(:)
+         end do
+      end do
+      do i = 1, nec
+         do j = 1, ndegrid
+            read(file_unit,*) dummyi, ii, jj, (gavg_tmp(nu),nu=1,nmodes)
+            gavg_c(:,jj,ii) = gavg_c(:,jj,ii) - gavg_tmp(:) * c2froh(:)
+         end do
+      end do
+      close(file_unit)
+      write(6,*) "epic.invq2 file read and subtracted"
       wfroh = wfroh * cmm1_to_ev  ! cm^{-1} to eV
       c2froh= c2froh * 1.0d20     ! eV^2.Ang^{-2} to eV^2.m^{-2}
     end if
@@ -1189,35 +1166,13 @@
        !$omp end parallel do
     end if ! not crta
 
-    write(6,*) "calculating transport distribution function"
-    if (crta) then
-       !$omp parallel do default(shared) private(i, v, u)
-       do m = 1, nmu
-          do i = 1, nlines
-             do v = 1, nd
-                do u = 1, nd
-                   tdf(u,v,i,m) = sigxx(u,v,i) * de_dos 
-                end do
-             end do
-          end do
-       end do
-       !$omp end parallel do
-    else
-       !$omp parallel do default(shared) private(i, v, u)
-       do m = 1, nmu
-          do i = 1, nlines
-             do v = 1, nd
-                do u = 1, nd
-                   tdf(u,v,i,m) = sigxx(u,v,i) * tau(i,m) * de_dos 
-                end do
-             end do
-          end do
-       end do
-       !$omp end parallel do
-    end if
-
+    write(6,*) "calculating transport distribution and moments"
+    ! The transport distribution is fused with the conductivity, Seebeck,
+    ! and thermal moments.  This preserves the original per-(m,i,u,v)
+    ! multiplication and accumulation order while removing the full
+    ! tdf(nd,nd,nlines,nmu) work array (and its extra read pass).
     !$omp parallel do schedule(dynamic,1) default(shared) &
-    !$omp private(i, v, u, en_mu, en_mu2)
+    !$omp private(i, v, u, en_mu, en_mu2, tdf_val)
     do m = 1, nmu
        do i = 1, nlines
           if (en(i) > Eg) then
@@ -1225,12 +1180,17 @@
              en_mu2 = en_mu * en_mu
              do v = 1, nd
                 do u = 1, nd
-                   sigma_e(u,v,m) = sigma_e(u,v,m) + tdf(u,v,i,m) * neg_dfde(i,m)
+                   if (crta) then
+                      tdf_val = sigxx(u,v,i) * de_dos
+                   else
+                      tdf_val = sigxx(u,v,i) * tau(i,m) * de_dos
+                   end if
+                   sigma_e(u,v,m) = sigma_e(u,v,m) + tdf_val * neg_dfde(i,m)
                    ! Paper Eq. (14): S = (1/(-eT)) sigma^{-1} K^1.
                    ! The minus sign is essential; PF = sigS*S and kappa are
                    ! quadratic and therefore unchanged.
-                   sigS_e (u,v,m) = sigS_e (u,v,m) - tdf(u,v,i,m) * neg_dfde(i,m) * en_mu * invT
-                   bigK_e (u,v,m) = bigK_e (u,v,m) + tdf(u,v,i,m) * neg_dfde(i,m) * en_mu2 * invT
+                   sigS_e (u,v,m) = sigS_e (u,v,m) - tdf_val * neg_dfde(i,m) * en_mu * invT
+                   bigK_e (u,v,m) = bigK_e (u,v,m) + tdf_val * neg_dfde(i,m) * en_mu2 * invT
                 end do
              end do
           else
@@ -1238,9 +1198,14 @@
              en_mu2 = en_mu * en_mu
              do v = 1, nd
                 do u = 1, nd
-                   sigma_h(u,v,m) = sigma_h(u,v,m) + tdf(u,v,i,m) * neg_dfde(i,m)
-                   sigS_h (u,v,m) = sigS_h (u,v,m) - tdf(u,v,i,m) * neg_dfde(i,m) * en_mu * invT
-                   bigK_h (u,v,m) = bigK_h (u,v,m) + tdf(u,v,i,m) * neg_dfde(i,m) * en_mu2 * invT
+                   if (crta) then
+                      tdf_val = sigxx(u,v,i) * de_dos
+                   else
+                      tdf_val = sigxx(u,v,i) * tau(i,m) * de_dos
+                   end if
+                   sigma_h(u,v,m) = sigma_h(u,v,m) + tdf_val * neg_dfde(i,m)
+                   sigS_h (u,v,m) = sigS_h (u,v,m) - tdf_val * neg_dfde(i,m) * en_mu * invT
+                   bigK_h (u,v,m) = bigK_h (u,v,m) + tdf_val * neg_dfde(i,m) * en_mu2 * invT
                 end do
              end do
           end if
@@ -1782,8 +1747,6 @@
     if (allocated(gavg_tmp))   deallocate(gavg_tmp)
     if (allocated(gavg_v))     deallocate(gavg_v)
     if (allocated(gavg_c))     deallocate(gavg_c)
-    if (allocated(gavg_lr_v))  deallocate(gavg_lr_v)
-    if (allocated(gavg_lr_c))  deallocate(gavg_lr_c)
     if (allocated(wfroh))      deallocate(wfroh)
     if (allocated(c2froh))     deallocate(c2froh)
     if (allocated(nfroh))      deallocate(nfroh)
