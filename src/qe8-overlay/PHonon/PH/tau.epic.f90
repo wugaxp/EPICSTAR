@@ -92,11 +92,12 @@
   ! tf-eph/imp, prefix.invtau_imp.dat for imp, and
   ! prefix.invtau_alloy.dat for -alloy modes.
   !
-  ! OpenMP note: the independent chemical-potential sample loops (Fermi/Bose
-  ! functions, carrier/screening densities, invtau, Frohlich/impurity rates,
-  ! tau and transport moments) are parallelized with OMP_NUM_THREADS.
-  ! Each m sample writes only its own array slice, so results are independent
-  ! of the thread count; file I/O and output remain serial.
+  ! OpenMP/memory note: independent chemical-potential samples are processed
+  ! in bounded blocks of at most 64 samples.  The Fermi/Bose functions,
+  ! carrier/screening densities, invtau, Frohlich/impurity rates, tau and
+  ! transport moments are OpenMP-parallel within each block.  Each sample's
+  ! energy sums and output slices are unchanged, so results are independent
+  ! of the block/thread layout; file I/O and output remain serial.
   !
   ! Original EPIC STAR implementation by Deng Tianqi (2020), adapted to the
   ! dm-qe/QE 8 build in this repository.
@@ -149,6 +150,8 @@
     integer                                 :: i_up, i_dn               ! Frohlich endpoint indices
     integer                                 :: nd, u, v                  ! counter for cartesian
     integer                                 :: m                         ! counter for mu
+    integer                                 :: nmu_blk, mb0, mb1, mb, ncur ! blocked-mu streaming counters
+    integer                                 :: m_abs
     integer                                 :: dummyi
     integer                                 :: nlines, nmu
     integer                                 :: nwin, nmodes, nev, nec, ndev, ndec, ndemax, ndegrid
@@ -180,6 +183,8 @@
     real(dp), dimension(:),     allocatable :: wfroh, c2froh, m_eff_b, m_eff_b2, cbrtdetv2, cbrtdetsig, nfroh, m_eff
     real(dp), dimension(:),     allocatable :: invwfroh, LDm2, LDm2Debye
     real(dp), dimension(:,:),   allocatable :: fe, feminusone, neg_dfde, tau, invtau_imp
+    real(dp), dimension(:),     allocatable :: tau_mid, invtau_imp_mid
+    real(dp), dimension(:,:),   allocatable :: invtau_mid
     real(dp), dimension(:,:),   allocatable :: invtau_alloy
     real(dp), dimension(:,:,:), allocatable :: gavg_v, gavg_c, invtau, weavg_v, weavg_c, neavg_v, neavg_c
     real(dp), dimension(:,:,:), allocatable :: sigxx
@@ -367,6 +372,7 @@
 
     nd = 3
     if (nmu <= 0)           stop 'wrong number of chemical potential samples'
+    nmu_blk = min(nmu, 64)
     if (temp1 <= zero)      stop 'wrong temperature (must be > 0 K)'
     if (mu2 < mu1)          stop 'wrong order of chemical potential'
 
@@ -425,10 +431,12 @@
     allocate(dos     (nlines))
     allocate(sigxx   (3,3,nlines))
     allocate(en_bin  (nlines))
-    allocate(fe      (nlines,nmu))
-    allocate(feminusone(nlines,nmu))
-    allocate(neg_dfde(nlines,nmu))
-    allocate(tau     (nlines,nmu))
+    allocate(fe      (nlines,nmu_blk))
+    allocate(feminusone(nlines,nmu_blk))
+    allocate(neg_dfde(nlines,nmu_blk))
+    allocate(tau     (nlines,nmu_blk))
+    allocate(tau_mid(nlines))
+    allocate(invtau_imp_mid(nlines))
     if (gs .eq. 1) then
        allocate(dos_u (nlines))
        allocate(dos_d (nlines))
@@ -446,6 +454,8 @@
     feminusone= zero 
     neg_dfde= zero 
     tau     = zero 
+    tau_mid = zero 
+    invtau_imp_mid = zero
 
     inv_sigma = zero
     mob       = zero
@@ -584,8 +594,12 @@
       ndemax  = max(abs(ndev), abs(ndec))
       ndegrid = ndemax*2-1
 
-      allocate(invtau (nmodes,nlines,nmu))
-      allocate(invtau_imp (nlines,nmu))
+      allocate(invtau (nmodes,nlines,nmu_blk))
+      allocate(invtau_imp (nlines,nmu_blk))
+      allocate(invtau_mid(nmodes,nlines))
+      invtau_mid = zero
+      invtau_imp_mid = zero
+      tau_mid = zero
       allocate(wavg(nmodes))
       allocate(navg(nmodes))
       allocate(dloc_wavg(nmodes))
@@ -796,24 +810,11 @@
        if (m > 500) write(0,*) 'warning: fixed-doping bisection not converged after 500 steps'
     end if
     write(6,*) "calculating Fermi and Bose functions"
-    !$omp parallel do default(shared) private(i)
-    do m = 1, nmu
-       if (.not. fixed_n) mu(m) = mu1 + dmu * dble(m-1)
-       do i = 1, (loc_ev+loc_ec)/2
-          fe(i,m) = cal_fermi(en(i), mu(m),beta)
-          feminusone(i,m) = cal_fermi_minusone(en(i), mu(m),beta)
-          neg_dfde(i,m) = - beta * fe(i,m) * feminusone(i,m) ! in eV^{-1}
-         !write(6,*) fe(i,m) 
+    if (.not. fixed_n) then
+       do m = 1, nmu
+          mu(m) = mu1 + dmu * dble(m-1)
        end do
-       ! apply scissor shift for conduction band
-       do i = (loc_ev+loc_ec)/2+1, nlines
-          fe(i,m) = cal_fermi(en(i)+scissor, mu(m),beta)
-          feminusone(i,m) = cal_fermi_minusone(en(i)+scissor, mu(m),beta)
-          neg_dfde(i,m) = - beta * fe(i,m) * feminusone(i,m) ! in eV^{-1}
-         !write(6,*) fe(i,m) 
-       end do
-    end do
-    !$omp end parallel do
+    end if
     if (epic) then
        do nu = 1, nmodes
           ! Legacy diagnostic; retained for output/format compatibility.
@@ -838,51 +839,81 @@
 !     write(6,*) dendec
     end if
 
-    write(6,*) "calculating carrier density"
-    ! n_e and n_h are both positive carrier concentrations.  In the valence
-    ! band feminusone = f - 1 is negative, hence the explicit minus sign
-    ! gives n_h = integral (1-f) rho(E) dE.  ntot is the total density n_e+n_h
-    ! used by the combined mobility and Debye screening; fixed_n handled a
-    ! signed net density n_e-n_h internally above.
-    !$omp parallel do default(shared) private(i)
-    do m = 1, nmu
-       do i = 1, nlines
-          if (en(i) >= Eg) then
-             n_e(m) = n_e(m) + fe(i,m)*dos(i)
-          else
-             n_h(m) = n_h(m) - feminusone(i,m)*dos(i)
-          end if
-       end do
-    end do
-    !$omp end parallel do
-    n_e = n_e / volume * de_dos
-    n_h = n_h / volume * de_dos
-    ntot= n_e + n_h
-    if (thomasfermi .or. impurity) then
-       write(6,*) "calculating screening length"
-       !$omp parallel do default(shared) private(i)
-       do m = 1, nmu
-          do i = 1, nlines
-             LDm2(m) = LDm2(m) + neg_dfde(i,m)*dos(i)
+    ! Process chemical-potential samples in bounded blocks so the
+    ! O(nlines*nmu) Fermi/tau/invtau work arrays stay cache-sized and
+    ! bounded.  Each sample's energy sums are unchanged; OpenMP still
+    ! parallelizes across independent samples inside a block.
+    do mb0 = 1, nmu, nmu_blk
+       mb1 = min(mb0 + nmu_blk - 1, nmu)
+       ncur = mb1 - mb0 + 1
+       fe(:, 1:ncur) = zero
+       feminusone(:, 1:ncur) = zero
+       neg_dfde(:, 1:ncur) = zero
+       tau(:, 1:ncur) = zero
+       if (allocated(invtau)) invtau(:, :, 1:ncur) = zero
+       if (allocated(invtau_imp)) invtau_imp(:, 1:ncur) = zero
+
+       !$omp parallel do default(shared) private(i, m, m_abs)
+       do mb = 1, ncur
+          m_abs = mb0 + mb - 1
+          do i = 1, (loc_ev+loc_ec)/2
+             fe(i,mb) = cal_fermi(en(i), mu(m_abs),beta)
+             feminusone(i,mb) = cal_fermi_minusone(en(i), mu(m_abs),beta)
+             neg_dfde(i,mb) = - beta * fe(i,mb) * feminusone(i,mb) ! in eV^{-1}
+          end do
+          ! apply scissor shift for conduction band
+          do i = (loc_ev+loc_ec)/2+1, nlines
+             fe(i,mb) = cal_fermi(en(i)+scissor, mu(m_abs),beta)
+             feminusone(i,mb) = cal_fermi_minusone(en(i)+scissor, mu(m_abs),beta)
+             neg_dfde(i,mb) = - beta * fe(i,mb) * feminusone(i,mb) ! in eV^{-1}
           end do
        end do
        !$omp end parallel do
-       factor = de_dos / volume / electronvolt_si * e2ke * fpi / eps_r
-       do m = 1, nmu
-          LDm2(m) = abs(LDm2(m)) *factor
-          LDm2Debye(m) = beta * abs(ntot(m)) * factor /de_dos * volume
+
+       write(6,*) "calculating carrier density"
+       ! n_e and n_h are both positive carrier concentrations.  In the
+       ! valence band feminusone = f - 1 is negative, hence the explicit
+       ! minus sign gives n_h = integral (1-f) rho(E) dE.  ntot is the total
+       ! density n_e+n_h used by combined mobility and Debye screening;
+       ! fixed_n handled a signed net density n_e-n_h internally above.
+       !$omp parallel do default(shared) private(i, mb, m_abs)
+       do mb = 1, ncur
+          m_abs = mb0 + mb - 1
+          n_e(m_abs) = zero
+          n_h(m_abs) = zero
+          do i = 1, nlines
+             if (en(i) >= Eg) then
+                n_e(m_abs) = n_e(m_abs) + fe(i,mb)*dos(i)
+             else
+                n_h(m_abs) = n_h(m_abs) - feminusone(i,mb)*dos(i)
+             end if
+          end do
        end do
-       file_unit=201
-       open(file_unit,file=trim(prefix)//'TFlength.dat',form='formatted',&
-            status='unknown',err=101)
-       write(file_unit,'(A,e12.4,A)') "#Thomas-Fermi and Debye screening length"
-       write(file_unit,'("#",4A16)') "mu (eV)", "n_tot (m^{-3})", "L_TF(Ang)", "L_D(Ang)"
-       outfmt = '(" ",f16.8,3e12.4)'
-       do m = 1, nmu
-          write(file_unit,outfmt) mu(m), ntot(m), 1.d10/sqrt(LDm2(m)), 1.d10/sqrt(LDm2Debye(m))
+       !$omp end parallel do
+       do mb = 1, ncur
+          m_abs = mb0 + mb - 1
+          n_e(m_abs) = n_e(m_abs) / volume * de_dos
+          n_h(m_abs) = n_h(m_abs) / volume * de_dos
+          ntot(m_abs) = n_e(m_abs) + n_h(m_abs)
        end do
-       close(file_unit)
-    end if
+       if (thomasfermi .or. impurity) then
+          write(6,*) "calculating screening length"
+          !$omp parallel do default(shared) private(i, mb, m_abs)
+          do mb = 1, ncur
+             m_abs = mb0 + mb - 1
+             LDm2(m_abs) = zero
+             do i = 1, nlines
+                LDm2(m_abs) = LDm2(m_abs) + neg_dfde(i,mb)*dos(i)
+             end do
+          end do
+          !$omp end parallel do
+          factor = de_dos / volume / electronvolt_si * e2ke * fpi / eps_r
+          do mb = 1, ncur
+             m_abs = mb0 + mb - 1
+             LDm2(m_abs) = abs(LDm2(m_abs)) *factor
+             LDm2Debye(m_abs) = beta * abs(ntot(m_abs)) * factor /de_dos * volume
+          end do
+       end if
 
     if (.not. crta) then
        write(6,*) "calculating tau^{-1}"
@@ -890,8 +921,9 @@
           ! Each chemical-potential sample writes only its own invtau(:,:,m)
           ! slice; per-sample energy summation order is unchanged.
           !$omp parallel do schedule(dynamic,1) default(shared) &
-          !$omp private(i, ii, j, jj, nu)
-          do m = 1, nmu
+          !$omp private(i, ii, j, jj, nu, m, m_abs)
+          do mb = 1, ncur
+             m_abs = mb0 + mb - 1
              do i = loc_min, loc_ev - 1
                 ! Map the initial state's actual energy onto the epic.x
                 ! valence table axis (dev < 0); do not assume the BoltzTraP
@@ -904,13 +936,13 @@
                    if (jj < 1 .or. jj > nlines) cycle
                    if (en(jj) > ev) cycle
                    do nu = 1, nmodes
-                      invtau(nu,i,m) = invtau(nu,i,m) + gavg_v(nu, j, ii) &
-                             & * (dendev(j) + fe(jj,m) * absdev(j)) * dos(jj)
+                      invtau(nu,i,mb) = invtau(nu,i,mb) + gavg_v(nu, j, ii) &
+                             & * (dendev(j) + fe(jj,mb) * absdev(j)) * dos(jj)
                    end do
                 end do
                 ! dE = 0
                 do nu = 1, nmodes
-                   invtau(nu,i,m) = invtau(nu,i,m) + gavg_v(nu, ndemax, ii) &
+                   invtau(nu,i,mb) = invtau(nu,i,mb) + gavg_v(nu, ndemax, ii) &
                           & * dendev(ndemax) * dos(i)
                 end do
                 ! negative dE (emission)
@@ -918,8 +950,8 @@
                    jj = i + ndemax - j
                    if (jj < 1 .or. jj > nlines) cycle
                    do nu = 1, nmodes
-                      invtau(nu,i,m) = invtau(nu,i,m) + gavg_v(nu, j, ii) &
-                             & * (dendev(j) + (1.d0 - fe(jj,m)) * absdev(j)) * dos(jj)
+                      invtau(nu,i,mb) = invtau(nu,i,mb) + gavg_v(nu, j, ii) &
+                             & * (dendev(j) + (1.d0 - fe(jj,mb)) * absdev(j)) * dos(jj)
                    end do
                 end do
              end do
@@ -933,13 +965,13 @@
                    if (jj < 1 .or. jj > nlines) cycle
                    if (en(jj) < ec) cycle
                    do nu = 1, nmodes
-                      invtau(nu,i,m) = invtau(nu,i,m) + gavg_c(nu, j, ii) &
-                             & * (dendec(j) + (1.d0 - fe(jj,m)) * absdec(j)) * dos(jj)
+                      invtau(nu,i,mb) = invtau(nu,i,mb) + gavg_c(nu, j, ii) &
+                             & * (dendec(j) + (1.d0 - fe(jj,mb)) * absdec(j)) * dos(jj)
                    end do
                 end do
                 ! dE = 0
                 do nu = 1, nmodes
-                   invtau(nu,i,m) = invtau(nu,i,m) + gavg_c(nu, ndemax, ii) &
+                   invtau(nu,i,mb) = invtau(nu,i,mb) + gavg_c(nu, ndemax, ii) &
                           & * dendec(ndemax) * dos(i)
                 end do
                 ! positive dE (absorption)
@@ -947,8 +979,8 @@
                    jj = i - ndemax + j
                    if (jj < 1 .or. jj > nlines) cycle
                    do nu = 1, nmodes
-                      invtau(nu,i,m) = invtau(nu,i,m) + gavg_c(nu, j, ii) &
-                             & * (dendec(j) + fe(jj,m) * absdec(j)) * dos(jj)
+                      invtau(nu,i,mb) = invtau(nu,i,mb) + gavg_c(nu, j, ii) &
+                             & * (dendec(j) + fe(jj,mb) * absdec(j)) * dos(jj)
                    end do
                 end do
              end do
@@ -961,10 +993,10 @@
           factor = de_dos * tpi / gs / hbar
        end if
        !$omp parallel do default(shared) private(i, nu)
-       do m = 1, nmu
+       do mb = 1, ncur
           do i = 1, nlines
              do nu = 1, nmodes
-                invtau(nu,i,m) = invtau(nu,i,m) * factor
+                invtau(nu,i,mb) = invtau(nu,i,mb) * factor
              end do
           end do
        end do
@@ -1005,9 +1037,10 @@
           factor = sqrt(electronmass_si)*volume/pi/hbar/hbar/sqrt(2.d0*electronvolt_si) !* gs * hbar / tpi
           if (thomasfermi) then
              !$omp parallel do schedule(dynamic,1) default(shared) &
-             !$omp private(i, nu, i_up, i_dn, e_eff, tmp, factor2)
-             do m = 1, nmu
-                factor2 = h2b2me * LDm2(m)
+             !$omp private(i, nu, i_up, i_dn, e_eff, tmp, factor2, mb, m_abs)
+             do mb = 1, ncur
+                m_abs = mb0 + mb - 1
+                factor2 = h2b2me * LDm2(m_abs)
                 do i = loc_min, loc_ev-1
                    e_eff = ev - en(i)
                    do nu = 1, nmodes
@@ -1015,11 +1048,11 @@
                       if (i_up >= 1 .and. i_up <= nlines .and. m_eff_b(i_up) < 0.d0) then
                          tmp = factor2 / (-m_eff_b(i_up))
                          if (e_eff*invwfroh(nu).gt.one) then
-                            invtau(nu,i,m) = invtau(nu,i,m) + factor * c2froh(nu) &
+                            invtau(nu,i,mb) = invtau(nu,i,mb) + factor * c2froh(nu) &
                                    & * sqrt(-m_eff_b(i_up)/e_eff)    &
                                    & *(0.5d0*atanh(2.d0*sqrt(e_eff*(e_eff-wfroh(nu)))/(tmp-wfroh(nu)+2.d0*e_eff))&
                                    &  -tmp*sqrt(e_eff*(e_eff-wfroh(nu)))/((tmp-wfroh(nu))**2+tmp*4.d0*e_eff))&
-                                   & * (nfroh(nu)+fe(i_up,m))
+                                   & * (nfroh(nu)+fe(i_up,mb))
                          end if
                       end if
                    end do
@@ -1027,11 +1060,11 @@
                       i_dn = i - dloc_wfroh(nu)
                       if (i_dn >= 1 .and. i_dn <= nlines .and. m_eff_b(i_dn) < 0.d0) then
                          tmp = factor2 / (-m_eff_b(i_dn))
-                         invtau(nu,i,m) = invtau(nu,i,m) + factor * c2froh(nu) &
+                         invtau(nu,i,mb) = invtau(nu,i,mb) + factor * c2froh(nu) &
                                 & *(sqrt(-m_eff_b(i_dn)/e_eff)     &
                                 & *(0.5d0*atanh(2.d0*sqrt(e_eff*(e_eff+wfroh(nu)))/(tmp+wfroh(nu)+2.d0*e_eff))&
                                 &  -tmp*sqrt(e_eff*(e_eff+wfroh(nu)))/((tmp+wfroh(nu))**2+tmp*4.d0*e_eff))&
-                                & * (nfroh(nu)+one -fe(i_dn,m)))
+                                & * (nfroh(nu)+one -fe(i_dn,mb)))
                       end if
                    end do
                 end do
@@ -1041,11 +1074,11 @@
                       i_up = i + dloc_wfroh(nu)
                       if (i_up >= 1 .and. i_up <= nlines .and. m_eff_b(i_up) > 0.d0) then
                          tmp = factor2 / (m_eff_b(i_up))
-                         invtau(nu,i,m) = invtau(nu,i,m) + factor * c2froh(nu) &
+                         invtau(nu,i,mb) = invtau(nu,i,mb) + factor * c2froh(nu) &
                                 & * (sqrt(m_eff_b(i_up)/e_eff)    &
                                 & *(0.5d0*atanh(2.d0*sqrt(e_eff*(e_eff+wfroh(nu)))/(tmp+wfroh(nu)+2.d0*e_eff))&
                                 &  -tmp*sqrt(e_eff*(e_eff+wfroh(nu)))/((tmp+wfroh(nu))**2+tmp*4.d0*e_eff))&
-                                & * (nfroh(nu)+fe(i_up,m)))
+                                & * (nfroh(nu)+fe(i_up,mb)))
                       end if
                    end do
                    do nu = 1, nmodes
@@ -1053,11 +1086,11 @@
                       if (i_dn >= 1 .and. i_dn <= nlines .and. m_eff_b(i_dn) > 0.d0) then
                          tmp = factor2 / (m_eff_b(i_dn))
                          if (e_eff-wfroh(nu).gt.0.d0) then
-                            invtau(nu,i,m) = invtau(nu,i,m) + factor * c2froh(nu) &
+                            invtau(nu,i,mb) = invtau(nu,i,mb) + factor * c2froh(nu) &
                                    & *(sqrt(m_eff_b(i_dn)/e_eff)     &
                                    & *(0.5d0*atanh(2.d0*sqrt(e_eff*(e_eff-wfroh(nu)))/(tmp-wfroh(nu)+2.d0*e_eff))&
                                    &  -tmp*sqrt(e_eff*(e_eff-wfroh(nu)))/((tmp-wfroh(nu))**2+tmp*4.d0*e_eff))&
-                                   & * (nfroh(nu)+one -fe(i_dn,m)))
+                                   & * (nfroh(nu)+one -fe(i_dn,mb)))
                          end if
                       end if
                    end do
@@ -1066,27 +1099,27 @@
              !$omp end parallel do
           else
              !$omp parallel do schedule(dynamic,1) default(shared) &
-             !$omp private(i, nu, i_up, i_dn)
-             do m = 1, nmu
+             !$omp private(i, nu, i_up, i_dn, mb)
+             do mb = 1, ncur
                 do i = loc_min, loc_ev-1
                    do nu = 1, nmodes
                       i_up = i + dloc_wfroh(nu)
                       if (i_up >= 1 .and. i_up <= nlines .and. m_eff_b(i_up) < 0.d0) then
                          if ((ev-en(i))*invwfroh(nu).gt.one) then
-                            invtau(nu,i,m) = invtau(nu,i,m) + factor * c2froh(nu) &
+                            invtau(nu,i,mb) = invtau(nu,i,mb) + factor * c2froh(nu) &
                                    & * (sqrt(m_eff_b(i_up)/(en(i)-ev))    &
                                    & * asinh(sqrt((ev-en(i))*invwfroh(nu)- one))&
-                                   & * (nfroh(nu)+fe(i_up,m)))
+                                   & * (nfroh(nu)+fe(i_up,mb)))
                          end if
                       end if
                    end do
                    do nu = 1, nmodes
                       i_dn = i - dloc_wfroh(nu)
                       if (i_dn >= 1 .and. i_dn <= nlines .and. m_eff_b(i_dn) < 0.d0) then
-                         invtau(nu,i,m) = invtau(nu,i,m) + factor * c2froh(nu) &
+                         invtau(nu,i,mb) = invtau(nu,i,mb) + factor * c2froh(nu) &
                                 & *(sqrt(m_eff_b(i_dn)/(en(i)-ev))     &
                                 & * asinh(sqrt((ev-en(i))*invwfroh(nu)))     &
-                                & * (nfroh(nu)+one -fe(i_dn,m)))
+                                & * (nfroh(nu)+one -fe(i_dn,mb)))
                       end if
                    end do
                 end do
@@ -1094,20 +1127,20 @@
                    do nu = 1, nmodes
                       i_up = i + dloc_wfroh(nu)
                       if (i_up >= 1 .and. i_up <= nlines .and. m_eff_b(i_up) > 0.d0) then
-                         invtau(nu,i,m) = invtau(nu,i,m) + factor * c2froh(nu) &
+                         invtau(nu,i,mb) = invtau(nu,i,mb) + factor * c2froh(nu) &
                                 & * (sqrt(m_eff_b(i_up)/(en(i)-ec))    &
                                 & * asinh(sqrt((en(i)-ec)*invwfroh(nu)))&
-                                & * (nfroh(nu)+fe(i_up,m)))
+                                & * (nfroh(nu)+fe(i_up,mb)))
                       end if
                    end do
                    do nu = 1, nmodes
                       i_dn = i - dloc_wfroh(nu)
                       if (i_dn >= 1 .and. i_dn <= nlines .and. m_eff_b(i_dn) > 0.d0) then
                          if ((en(i)-ec)*invwfroh(nu).gt.one) then
-                            invtau(nu,i,m) = invtau(nu,i,m) + factor * c2froh(nu) &
+                            invtau(nu,i,mb) = invtau(nu,i,mb) + factor * c2froh(nu) &
                                    & *(sqrt(m_eff_b(i_dn)/(en(i)-ec))     &
                                    & * asinh(sqrt((en(i)-ec)*invwfroh(nu)- one))    &
-                                   & * (nfroh(nu)+one -fe(i_dn,m)))
+                                   & * (nfroh(nu)+one -fe(i_dn,mb)))
                          end if
                       end if
                    end do
@@ -1119,17 +1152,18 @@
 
        if (impurity) then
           !$omp parallel do schedule(dynamic,1) default(shared) &
-          !$omp firstprivate(n_imp) private(i, e_eff, tmp, factor)
-          do m = 1, nmu
-             if (.not. fixed_imp) n_imp = abs(n_e(m)-n_h(m))
+          !$omp firstprivate(n_imp) private(i, e_eff, tmp, factor, mb, m_abs)
+          do mb = 1, ncur
+             m_abs = mb0 + mb - 1
+             if (.not. fixed_imp) n_imp = abs(n_e(m_abs)-n_h(m_abs))
              factor = abs(n_imp)*(e2ke*fpi/eps_r)**2/pi/16.d0/sqrt(2.d0*electronmass_si)/(electronvolt_si**1.5d0)
              do i = loc_min, loc_ev-1
                 e_eff = ev - en(i)
                 if (abs(m_eff_b(i))>0) then
                    ! Brooks-Herring gamma = 8 m_b E L^2 / hbar^2
                    ! = 4 * (m_b/m_e) * E / (h2b2me * LDm2)
-                   tmp = 4.d0*e_eff*abs(m_eff_b(i))/(h2b2me * LDm2(m))
-                   invtau_imp(i,m) = invtau_imp(i,m) + factor / sqrt(abs(e_eff**3 * m_eff_b(i))) &
+                   tmp = 4.d0*e_eff*abs(m_eff_b(i))/(h2b2me * LDm2(m_abs))
+                   invtau_imp(i,mb) = invtau_imp(i,mb) + factor / sqrt(abs(e_eff**3 * m_eff_b(i))) &
                           & * (log(1.d0+tmp)-tmp/(1+tmp))
                 endif
              end do
@@ -1138,8 +1172,8 @@
                 if (abs(m_eff_b(i))>0) then
                    ! Brooks-Herring gamma = 8 m_b E L^2 / hbar^2
                    ! = 4 * (m_b/m_e) * E / (h2b2me * LDm2)
-                   tmp = 4.d0*e_eff*abs(m_eff_b(i))/(h2b2me * LDm2(m))
-                   invtau_imp(i,m) = invtau_imp(i,m) + factor / sqrt(abs(e_eff**3 * m_eff_b(i))) &
+                   tmp = 4.d0*e_eff*abs(m_eff_b(i))/(h2b2me * LDm2(m_abs))
+                   invtau_imp(i,mb) = invtau_imp(i,mb) + factor / sqrt(abs(e_eff**3 * m_eff_b(i))) &
                           & * (log(1.d0+tmp)-tmp/(1+tmp))
                 endif
              end do
@@ -1148,23 +1182,34 @@
        end if
 
        write(6,*) "calculating tau"
-       !$omp parallel do default(shared) private(i, nu)
-       do m = 1, nmu
+       !$omp parallel do default(shared) private(i, nu, mb)
+       do mb = 1, ncur
           do i = 1, nlines
              do nu = 1, nmodes
-                tau(i,m) = tau(i,m) + invtau(nu,i,m)
+                tau(i,mb) = tau(i,mb) + invtau(nu,i,mb)
              end do
-             if (impurity) tau(i,m) = tau(i,m) + invtau_imp(i,m)
-             if (alloy) tau(i,m) = tau(i,m) + invtau_alloy(4,i)
-             if (tau(i,m) > 1e-5) then
-                tau(i,m) = one / tau(i,m)
+             if (impurity) tau(i,mb) = tau(i,mb) + invtau_imp(i,mb)
+             if (alloy) tau(i,mb) = tau(i,mb) + invtau_alloy(4,i)
+             if (tau(i,mb) > 1e-5) then
+                tau(i,mb) = one / tau(i,mb)
              else
-                tau(i,m) = zero
+                tau(i,mb) = zero
              end if
           end do
        end do
        !$omp end parallel do
     end if ! not crta
+
+    ! Save the middle chemical-potential slice used by the diagnostic
+    ! tau.dat/invtau.dat outputs; all other samples only need transport
+    ! moments, so the large work arrays can be recycled per block.
+    if (epic .and. mb0 <= nmu/2+1 .and. nmu/2+1 <= mb1) then
+       m = nmu/2 + 1
+       mb = m - mb0 + 1
+       tau_mid(1:nlines) = tau(1:nlines, mb)
+       if (allocated(invtau_mid)) invtau_mid(:,1:nlines) = invtau(:,1:nlines, mb)
+       if (allocated(invtau_imp_mid)) invtau_imp_mid(1:nlines) = invtau_imp(1:nlines, mb)
+    end if
 
     write(6,*) "calculating transport distribution and moments"
     ! The transport distribution is fused with the conductivity, Seebeck,
@@ -1172,46 +1217,48 @@
     ! multiplication and accumulation order while removing the full
     ! tdf(nd,nd,nlines,nmu) work array (and its extra read pass).
     !$omp parallel do schedule(dynamic,1) default(shared) &
-    !$omp private(i, v, u, en_mu, en_mu2, tdf_val)
-    do m = 1, nmu
+    !$omp private(i, v, u, en_mu, en_mu2, tdf_val, mb, m_abs)
+    do mb = 1, ncur
+       m_abs = mb0 + mb - 1
        do i = 1, nlines
           if (en(i) > Eg) then
-             en_mu  = en(i) + scissor - mu(m)
+             en_mu  = en(i) + scissor - mu(m_abs)
              en_mu2 = en_mu * en_mu
              do v = 1, nd
                 do u = 1, nd
                    if (crta) then
                       tdf_val = sigxx(u,v,i) * de_dos
                    else
-                      tdf_val = sigxx(u,v,i) * tau(i,m) * de_dos
+                      tdf_val = sigxx(u,v,i) * tau(i,mb) * de_dos
                    end if
-                   sigma_e(u,v,m) = sigma_e(u,v,m) + tdf_val * neg_dfde(i,m)
+                   sigma_e(u,v,m_abs) = sigma_e(u,v,m_abs) + tdf_val * neg_dfde(i,mb)
                    ! Paper Eq. (14): S = (1/(-eT)) sigma^{-1} K^1.
                    ! The minus sign is essential; PF = sigS*S and kappa are
                    ! quadratic and therefore unchanged.
-                   sigS_e (u,v,m) = sigS_e (u,v,m) - tdf_val * neg_dfde(i,m) * en_mu * invT
-                   bigK_e (u,v,m) = bigK_e (u,v,m) + tdf_val * neg_dfde(i,m) * en_mu2 * invT
+                   sigS_e (u,v,m_abs) = sigS_e (u,v,m_abs) - tdf_val * neg_dfde(i,mb) * en_mu * invT
+                   bigK_e (u,v,m_abs) = bigK_e (u,v,m_abs) + tdf_val * neg_dfde(i,mb) * en_mu2 * invT
                 end do
              end do
           else
-             en_mu  = en(i) - mu(m)
+             en_mu  = en(i) - mu(m_abs)
              en_mu2 = en_mu * en_mu
              do v = 1, nd
                 do u = 1, nd
                    if (crta) then
                       tdf_val = sigxx(u,v,i) * de_dos
                    else
-                      tdf_val = sigxx(u,v,i) * tau(i,m) * de_dos
+                      tdf_val = sigxx(u,v,i) * tau(i,mb) * de_dos
                    end if
-                   sigma_h(u,v,m) = sigma_h(u,v,m) + tdf_val * neg_dfde(i,m)
-                   sigS_h (u,v,m) = sigS_h (u,v,m) - tdf_val * neg_dfde(i,m) * en_mu * invT
-                   bigK_h (u,v,m) = bigK_h (u,v,m) + tdf_val * neg_dfde(i,m) * en_mu2 * invT
+                   sigma_h(u,v,m_abs) = sigma_h(u,v,m_abs) + tdf_val * neg_dfde(i,mb)
+                   sigS_h (u,v,m_abs) = sigS_h (u,v,m_abs) - tdf_val * neg_dfde(i,mb) * en_mu * invT
+                   bigK_h (u,v,m_abs) = bigK_h (u,v,m_abs) + tdf_val * neg_dfde(i,mb) * en_mu2 * invT
                 end do
              end do
           end if
        end do
     end do
     !$omp end parallel do
+    end do ! mb0 block
 
     sigma   = sigma_e + sigma_h
     sigS    = sigS_e  + sigS_h
@@ -1291,7 +1338,7 @@
     write(file_unit,'("#",3A18)') "mu (eV)", "E (eV)", "tau (s)"
     outfmt = '(" ",2f18.8,1e18.8)'
     do i = loc_min, loc_max
-       write(file_unit,outfmt) mu(m), en(i), tau(i,m)
+       write(file_unit,outfmt) mu(m), en(i), tau_mid(i)
     end do
     close(file_unit)
     
@@ -1303,7 +1350,7 @@
     write(file_unit,outfmt) "#", "mu (eV)", "E (eV)", ("P_l (s^{-1})",nu=1,nmodes)
     write(outfmt, '("(2f18.8, ", i0, "e18.8)")') nmodes
     do i = loc_min, loc_max
-       write(file_unit,outfmt) mu(m), en(i), (invtau(nu,i,m),nu=1,nmodes)
+       write(file_unit,outfmt) mu(m), en(i), (invtau_mid(nu,i),nu=1,nmodes)
     end do
     close(file_unit)
 
@@ -1316,7 +1363,7 @@
        write(file_unit,outfmt) "#", "mu (eV)", "E (eV)", ("P_imp (s^{-1})",nu=1,1)
        write(outfmt, '("(2f18.8, ", i0, "e18.8)")') 1
        do i = loc_min, loc_max
-          write(file_unit,outfmt) mu(m), en(i), invtau_imp(i,m)
+          write(file_unit,outfmt) mu(m), en(i), invtau_imp_mid(i)
        end do
        close(file_unit)
     end if
@@ -1735,6 +1782,9 @@
     deallocate(dos    )
     deallocate(en_bin )
     deallocate(fe     )
+    if (allocated(tau_mid))       deallocate(tau_mid)
+    if (allocated(invtau_mid))    deallocate(invtau_mid)
+    if (allocated(invtau_imp_mid)) deallocate(invtau_imp_mid)
     if (allocated(invtau))       deallocate(invtau)
     if (allocated(invtau_imp))   deallocate(invtau_imp)
     if (allocated(invtau_alloy)) deallocate(invtau_alloy)

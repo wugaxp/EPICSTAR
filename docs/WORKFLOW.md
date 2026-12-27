@@ -699,16 +699,17 @@ eigenvector-matching pass remains serial because it carries the previous
 direction. It is still a single-process tool and must not be launched under
 MPI (all ranks would write the same `.froh` file).
 
-`tau.epic.x` parallelizes its independent chemical-potential loops
-(Fermi/Bose, carrier/screening densities, inverse scattering rates,
-Frohlich/impurity contributions, tau, transport distribution, and
-conductivity moments) with OpenMP. The transport distribution is fused with
-the moment accumulation and the long-range `epic.invq2` correction is
-streamed into `gavg_v/gavg_c`; the former `tdf` and duplicate `gavg_lr`
-arrays are gone. File I/O and the final small matrix operations remain
-serial. It is not MPI/GPU parallelized; for large production scans the
-remaining `O(nlines*nmu)` arrays and serial formatted I/O boundaries are
-documented in [`AUDIT.md`](AUDIT.md).
+`tau.epic.x` processes chemical-potential samples in blocks of at most 64
+and parallelizes the independent sample loops (Fermi/Bose,
+carrier/screening densities, inverse scattering rates, Frohlich/impurity
+contributions, tau, transport distribution, and conductivity moments) with
+OpenMP. This bounds the work arrays to `O(nlines*64)` rather than
+`O(nlines*nmu)` while preserving the per-sample energy summation order. The
+transport distribution is fused with the moment accumulation and the
+long-range `epic.invq2` correction is streamed into `gavg_v/gavg_c`; the
+former `tdf` and duplicate `gavg_lr` arrays are gone. File I/O and the final
+small matrix operations remain serial; the serial formatted I/O boundary is
+documented in [`AUDIT.md`](AUDIT.md). It is not MPI/GPU parallelized.
 
 ## 8. Validation checklist
 

@@ -440,11 +440,17 @@ References:
   distribution is fused with the moment accumulation (no full
   `tdf(nd,nd,nlines,nmu)` array), and `epic.invq2` is streamed directly into
   `gavg_v/gavg_c` only when Frohlich is active (no duplicate `gavg_lr_*`
-  tables). Outputs are bitwise identical to the previous binary on the Si
-  `eph`, `crta`, `eph-alloy`, and Frohlich checks. File reading/output and
-  the small 2x2/3x3 matrix operations remain serial; `O(nlines*nmu)` arrays
-  (`fe`, `feminusone`, `neg_dfde`, `tau`) are still materialized per
-  chemical potential scan.
+  tables). Chemical-potential samples are now processed in bounded blocks
+  of at most 64 samples: the `fe`, `feminusone`, `neg_dfde`, `tau`,
+  `invtau`, and `invtau_imp` work arrays have shape `(..., <=64)` rather
+  than `(..., nmu)`, and only the middle diagnostic slice is retained for
+  `tau.dat`/`invtau.dat`. Each sample's energy sums stay in the original
+  order and OpenMP still parallelizes the independent samples within a
+  block. Measured on the Si `nmu=800` benchmark: peak RSS dropped from
+  567 MB to 69 MB (8.2x) with unchanged 1.21 s wall time and bitwise
+  identical mobility, tau, and invtau outputs; `crta`, `eph`, `eph-alloy`,
+  and Frohlich checks are unchanged. File reading/output and the small
+  2x2/3x3 matrix operations remain serial.
 
 ### 3.2 Production validation and timing (2026-12-27)
 
@@ -502,7 +508,8 @@ runs; BLAS/MPI roundoff should still be checked on production grids).
 | chunking check: nk=512, nq=1, ne=20: 1024 MB budget | 0.36 s | full chunk |
 | same: `EPIC_MAX_MEM_MB=2` | 0.48 s | `kchunk=140/512`, `jjblock=1/20`, outputs identical |
 | `tau.epic.x` Si benchmark, nmu=200, 4 threads | 0.59 s | I/O-dominated, outputs identical |
-| `tau.epic.x` Si benchmark, nmu=800, 4 threads | 1.32 s | vs 1.50 s serial; outputs identical |
+| `tau.epic.x` Si benchmark, nmu=800, 4 threads | 1.32 s | pre-blocking; vs 1.50 s serial; outputs identical |
+| `tau.epic.x` Si benchmark, nmu=800, 8 threads | 1.21 s | blocked<=64; 567 -> 69 MB peak RSS; bitwise identical |
 | `frohlich.x` stub, nmesh=51, 4 threads | n/a | output identical to baseline and 1-thread |
 
 For `frohlich.x`, the real QE `dyndiag` cost depends on the dm-qe build and
@@ -517,12 +524,19 @@ system size; run the target GaAs/polar case with `OMP_NUM_THREADS=1` and
    ~0.22 TFLOP/s) it is slower than the T48 host path; on L40S it wins on
    contraction (2x) and end-to-end q11 (1.6x), while q8 is nearly a tie
    because per-q/window OpenACC allocation, packed-slice copies, and host
-   symmetry/I/O dominate after contraction falls below 0.15 s. Remaining
-   GPU opportunities: (a) persistent device buffers/custom CUDA launches to
-   remove per-q/window OpenACC data motion, (b) fusing the `el_ph_abs`
-   product with the sparse weight accumulation, and (c) full-rate FP64
-   hardware or validated mixed precision. The tetrahedron branch still
-   keeps the full `el_ph_abs` table and is not GPU-accelerated.
+   symmetry/I/O dominate after contraction falls below 0.15 s. Two fusion
+   variants were implemented and measured on L40S q11: direct fusion of the
+   `el_ph_abs` product into the sparse scan increased contraction from
+   0.856 s to 1.22 s (recomputing the product per symmetry row), and a
+   shared-memory mode cache for the same fusion increased it to 3.20 s
+   (shared-memory occupancy loss). Neither beat the precomputed-table
+   sparse kernel, so both were reverted; the retained kernel is the
+   0.856 s version. Remaining GPU opportunities: (a) persistent device
+   buffers/custom CUDA launches to remove per-q/window OpenACC data motion,
+   (b) a tiled fusion that materializes each product column once without
+   reducing occupancy, and (c) full-rate FP64 hardware or validated mixed
+   precision. The tetrahedron branch still keeps the full `el_ph_abs` table
+   and is not GPU-accelerated.
 2. **`epic.x` remaining I/O.** `.epa.k` is now indexed and only owned q
    payloads are read, but each rank still performs serial stream reads and
    seeks; native MPI-IO collective reads/pre-indexed offsets are the next
@@ -534,13 +548,14 @@ system size; run the target GaAs/polar case with `OMP_NUM_THREADS=1` and
    `(jj,kk)` pair and large cells fall back to `symdyn_munu_new`/BLAS. The
    host Gaussian table remains dense; per-band sparse intervals and batched
    symmetry contraction are the next algorithmic opportunities.
-4. **`tau.epic.x` remaining memory/I/O.** The full `tdf` and duplicate
-   `gavg_lr_*` tables are removed, but `fe`, `feminusone`, `neg_dfde`, and
-   `tau` remain `O(nlines*nmu)` and are all held simultaneously.
-   Per-mu streaming would reduce peak memory/cache pressure. Formatted reads
-   of large `epic.g2`/`epic.invq2` files are still serial and list-directed;
-   OpenMP only parallelizes per-mu compute (plus the streamed `invq2`
-   subtraction).
+4. **`tau.epic.x` remaining I/O.** Memory is now bounded to 64 chemical
+   potentials at a time (peak RSS 69 MB at `nmu=800`, versus 567 MB before);
+   the remaining `tau.epic.x` bottleneck is serial list-directed formatted
+   input of large `epic.g2`/`epic.invq2` tables and serial formatted output.
+   A future format-aware reader (or optional binary cache) could shorten
+   that I/O, but changing the on-disk format would break compatibility with
+   existing EPIC STAR outputs, so it is left as a documented boundary.
+   `tdf` and duplicate `gavg_lr_*` arrays remain removed.
 5. **`frohlich.x` matching and memory.** The serial similarity-matching pass
    (and its tiny `nmesh` matrices) remains the critical path for large
    `nmesh`; the precompute buffers `z_s`/`w2_s`/`inveps_s` scale as

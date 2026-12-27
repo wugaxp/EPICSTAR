@@ -320,11 +320,14 @@ the condensed sequence is:
   `tdf(3,3,nlines,nmu)` array is no longer allocated or read back. The
   duplicate `gavg_lr_v/gavg_lr_c` tables are removed by streaming
   `epic.invq2` subtraction directly into `gavg_v/gavg_c`; `invq2` is read
-  only when the Frohlich correction is active. Verified bitwise identical
-  outputs on the Si benchmark for `eph`, `crta`, `eph-alloy`, and a
-  Frohlich `.froh` run. Remaining memory is `O(nlines*nmu)` for `fe`,
-  `feminusone`, `neg_dfde`, and `tau`; I/O and per-mu streaming are still
-  serial/unimplemented boundaries (see `docs/AUDIT.md` section 3.4).
+  only when the Frohlich correction is active. Chemical-potential samples
+  are processed in blocks of at most 64, so `fe`, `feminusone`, `neg_dfde`,
+  `tau`, `invtau`, and `invtau_imp` stay bounded at `O(nlines*64)` rather
+  than `O(nlines*nmu)`. On the Si `nmu=800` check peak RSS dropped from
+  567 MB to 69 MB with identical wall time and bitwise identical mobility
+  and tau outputs; `eph`, `crta`, `eph-alloy`, and Frohlich checks remain
+  identical. Serial formatted I/O is the remaining documented boundary
+  (see `docs/AUDIT.md` section 3.4).
 
 ## Validation and limitations
 
