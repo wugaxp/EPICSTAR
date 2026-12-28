@@ -12,6 +12,10 @@ alloy channels remain the published PRL 97 values. Section 6.10 quantifies
 the electron alloy-scattering effect and audits the n-type supercell
 splittings against PRL 97.
 
+**Update (2026-12-29): the `dV_h` fits of sections 6.8-6.9 are superseded by
+section 7.** Their composition dependence came from inconsistent cells, and
+the `r2scan-aligned` alignment was not converged.
+
 ## 1. Goal and scope
 
 Re-extract the p-type alloy scattering matrix element `dV` (also written
@@ -1239,3 +1243,46 @@ recommended `r2scan-raw` hole dV parameterization is now piecewise:
   "Accurate and numerically efficient r2SCAN meta-generalized gradient
   approximation," *J. Phys. Chem. Lett.* **11**, 8208 (2020),
   <https://doi.org/10.1021/acs.jpclett.0c02405>.
+
+## 7. Consistent re-extraction for 0 <= x <= 1 (current `r2scan` fit)
+
+### 7.1 Why the earlier fit was replaced
+
+The x <= 0.30 cells used the HGH-r2SCAN equilibrium lattice (5.4425 A at
+x = 0.3) with relaxed internal coordinates; the x > 0.30 cells used the
+experimental Vegard lattice (5.4991 A at x = 0.3) without relaxation, and the
+high-x branch reused the x = 0.30 point of the first set. This produced a
+slope change of dV_h at x = 0.3.
+
+The `r2scan-aligned` values used a plain average of the defect-host local
+potential over r > 8.25 A. That average depends strongly on the radius (in the
+64-atom cell it ranges from -0.67 to +0.10 eV for r > 7 A) and is not
+converged.
+
+### 7.2 Method
+
+- VCA host and one Si or Ge substitution, 64 atoms, x = 0, 0.3, 0.5, 0.7,
+  0.85, 1.0 (at x = 0 and 1 one substitution is the host itself);
+- HGH-parent VCA pseudopotentials, r2SCAN, 80/320 Ry, 2x2x2 k mesh;
+- experimental Vegard lattice a(x) = 5.43102 + 0.22689 x A; all internal
+  coordinates relaxed;
+- `dV_h = N [E_v(Ge) - E_v(Si)] - align`, with `E_v` the mean of the three
+  Gamma valence states;
+- `align`: far-field difference of the macroscopically averaged local
+  potential (primitive-cell window, r > 0.85 r_max) in a relaxed 128-atom cell
+  at x = 0.85, -0.010 eV, applied at all x.
+
+### 7.3 Result
+
+| x | 0 | 0.30 | 0.50 | 0.70 | 0.85 | 1.00 |
+|---|---:|---:|---:|---:|---:|---:|
+| dV_h (eV) | 0.695 | 0.703 | 0.704 | 0.701 | 0.699 | 0.700 |
+
+`dV_h(x) = -0.02385784 x^2 + 0.02663093 x + 0.69563258` (max residual
+1.9 meV). The published PRB 75 scalar fit gives 0.699 / 0.691 / 0.746 eV at
+x = 0 / 0.5 / 1.
+
+Mobility benchmarks in sections 6.9-6.10 that used the older fit were not
+rerun. Drivers, inputs and summaries:
+https://github.com/wugaxp/dm_qe-sige-r2scan-kp (branch `dft-workflows`,
+`alloy_r2scan/high_x_relax/`).

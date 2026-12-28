@@ -219,13 +219,12 @@ Murphy-Armando/Fahy first-principles parameterizations for Si1-xGex:
     `dV = 0.1250*x^2 - 0.0787*x + 0.6992 eV`;
   - `published-soc`: PRB 75 SOC-on fit
     `dV = 0.1662*x^2 - 0.1061*x + 0.8049 eV` (sensitivity comparison);
-  - `r2scan-raw` (`r2scan`/`r2scan-relaxed`): fully relaxed 64-atom
-    HGH-parent r2SCAN raw `N*dE` fit,
-    `dV = -0.01569828*x^2 + 0.04229629*x + 0.71739845 eV`;
-  - `r2scan-aligned`: same relaxed cells after far-field alignment,
-    `dV = 0.25253308*x^2 - 0.15827573*x + 0.65218451 eV`.
-  The r2SCAN labels are documented with their finite-size caveats in
-  [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md).
+  - `r2scan` (aliases `r2scan-raw`, `r2scan-relaxed`, `r2scan-aligned`):
+    relaxed 64-atom HGH-parent r2SCAN cells on the experimental lattice,
+    `dV = -0.02385784*x^2 + 0.02663093*x + 0.69563258 eV`, valid for
+    `0 <= x <= 1`.
+  The r2SCAN fit is documented in
+  [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md) section 7.
   The hole prefactor uses the conventional-cell volume `a0^3 = 4*volume`
   (8 times the literal `a0^3/8` printed in PRB 75 Eq. (6)): the printed
   normalization is 8x too weak to reproduce PRB 75 Figs. 1-2 (alloy rates
@@ -242,12 +241,10 @@ once. The implementation assumes a two-atom primitive diamond cell and
 cubic degenerate Delta valleys; the electron model is intended for Si-rich
 compositions `x_Ge <= 0.30` and does not include the Delta-L/L channels near
 the Delta-L crossover. The `published` label reproduces the original LDA/GW
-Murphy-Armando/Fahy parameterization. The `r2scan-raw` and `r2scan-aligned`
-labels install the fully relaxed 64-atom HGH-parent r2SCAN hole fit; n-type
-alloy channels remain the published PRL 97 values. See
-[`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md) section
-6.9 for the 64-atom relaxation fit, r2SCAN lattice constants, benchmark
-mobility recalculation, and remaining supercell/far-field caveats.
+Murphy-Armando/Fahy parameterization. The `r2scan` labels
+install the relaxed 64-atom r2SCAN hole fit; n-type alloy channels remain the
+published PRL 97 values. See
+[`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md) section 7.
 
 ### Output files and conventions
 

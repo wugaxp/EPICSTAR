@@ -182,8 +182,7 @@ the condensed sequence is:
   r2SCAN DFPT. Static/relaxation `pw.x` r2SCAN supercells do not use `ph.x`;
   the completed p-type alloy `dV` re-extraction is documented in
   [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md) and is
-  installed as the optional `r2scan-raw`/`r2scan-aligned` labels in
-  `tau.epic.x`.
+  installed as the optional `r2scan` label in `tau.epic.x`.
 - **VCA:** generate the VCA UPF with `virtual_v2.x` from two pseudopotentials
   with compatible valence/projector structure. `qe2boltz-epic.py` reads the
   fractional `number of electrons` as a real BoltzTraP `nval`; BoltzTraP's
@@ -278,11 +277,11 @@ the condensed sequence is:
 - `EPIC_VERBOSE=1` now also prints the external-match, Gaussian-build,
   host-contraction, and symmetry-block timings; all measured output files
   matched the pre-change q8 production baseline exactly.
-- `tau.epic.x` `r2scan-raw`/`r2scan`/`r2scan-relaxed` hole dV now uses a
-  piecewise high-x branch for `x>0.30`: low-x coefficients remain unchanged,
-  while `x>0.30` uses the unstrained 64-atom high-Ge fit
-  `dV_h(x)=0.20130368 x^2 - 0.34248702 x + 0.81052670 eV` (x=0.30/0.50/0.70/
-  0.85 points; raw RMSE 0.0027 eV).
+- `tau.epic.x` `r2scan` hole dV (aliases `r2scan-raw`, `r2scan-relaxed`,
+  `r2scan-aligned`) is one fit for `0 <= x <= 1`,
+  `dV_h(x)=-0.02385784 x^2 + 0.02663093 x + 0.69563258 eV`
+  (`docs/ALLOY_R2SCAN_SUPERCELL.md` section 7). It replaces the earlier low-x
+  fit and the high-x piecewise branch.
 
 ### Local follow-up (2026-12-27 working tree)
 

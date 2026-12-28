@@ -3,7 +3,7 @@
 
 This driver evaluates tau.epic.x on the shipped Si benchmark transport data
 for x_Ge = 0.00..0.30 in 0.05 steps and compares the selectable alloy
-parameter sets (published, r2scan-raw, r2scan-aligned).
+parameter sets (published, r2scan).
 
 The supplied benchmark electronic structure/phonon data is fixed Si data.
 These numbers are a regression and parameter-sensitivity check for the new
@@ -25,15 +25,13 @@ from pathlib import Path
 
 PARAM_SETS = {
     "published": "published PRB 75, 155201 (2007) scalar-relativistic fit",
-    "r2scan-raw": "r2SCAN HGH-parent relaxed 64-atom raw N*dE fit",
-    "r2scan-aligned": "r2SCAN HGH-parent relaxed 64-atom far-field aligned fit",
+    "r2scan": "r2SCAN HGH-parent relaxed 64-atom fit, 0<=x<=1",
 }
 
 # same coefficients as tau.epic.f90 get_maf_hole_coeffs
 HOLE_DV = {
     "published": (0.1250, -0.0787, 0.6992),
-    "r2scan-raw": (-0.01569828, 0.04229629, 0.71739845),
-    "r2scan-aligned": (0.25253308, -0.15827573, 0.65218451),
+    "r2scan": (-0.02385784, 0.02663093, 0.69563258),
 }
 R2SCAN_LATTICE_FIT = (-0.0843475, 0.25516595, 5.3738138)
 
@@ -136,7 +134,7 @@ def main():
     ap.add_argument("--r2scan-volume", action="store_true",
                     help="use composition-dependent relaxed r2SCAN lattice volume")
     ap.add_argument("--parameter-sets",
-                    default="published,r2scan-raw,r2scan-aligned")
+                    default="published,r2scan")
     ap.add_argument("--compositions",
                     default="0.00,0.05,0.10,0.15,0.20,0.25,0.30")
     ap.add_argument("--timeout", type=float, default=30.0)

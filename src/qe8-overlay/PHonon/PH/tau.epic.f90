@@ -41,11 +41,11 @@
   !                                                  + PRL 97 electron fit)
   !                                 published-soc   (PRB 75 SOC-on hole fit;
   !                                                  use with gs=1 spinor data)
-  !                                 r2scan-raw      (relaxed 64-atom HGH
-  !                                                  r2SCAN raw N*dE fit;
-  !                                                  aliases: r2scan, r2scan-relaxed)
-  !                                 r2scan-aligned  (relaxed 64-atom HGH
-  !                                                  r2SCAN far-field aligned fit)
+  !                                 r2scan          (relaxed 64-atom HGH
+  !                                                  r2SCAN fit, 0<=x<=1;
+  !                                                  aliases: r2scan-raw,
+  !                                                  r2scan-relaxed,
+  !                                                  r2scan-aligned)
   !                               The r2SCAN labels replace only the p-type hole
   !                               dV(x) fit.  The n-type V_Delta, V_Delta_g,
   !                               V_Delta_f coefficients remain the published
@@ -356,12 +356,6 @@
        write(6,'(A,A)') 'Alloy parameter set: ', trim(alloy_label)
        write(6,'(A,3(1x,es14.6))') 'dV_h coefficients (x^2,x,1) [eV]: ', &
             dV_c2, dV_c1, dV_c0
-       if (x_ge > 0.30_dp .and. (trim(alloy_param) == 'r2scan-raw' .or. &
-           trim(alloy_param) == 'r2scan' .or. trim(alloy_param) == 'r2scan-relaxed')) then
-          write(6,'(A)') 'High-x piecewise branch active for dV_h(x):'
-          write(6,'(A,3(1x,es14.6))') '  high-x coefficients (x^2,x,1) [eV]: ', &
-               0.20130368_dp, -0.34248702_dp, 0.81052670_dp
-       end if
        write(6,'(A)') 'n-type V_Delta/V_Delta_g/V_Delta_f: published PRL 97, 096606 (2006)'
        if (x_ge > 0.30_dp) then
           write(0,*) 'Warning: electron M-A/F model uses 6 Delta valleys and is'
@@ -759,7 +753,7 @@
        end if
        allocate(invtau_alloy(4,nlines))
        call compute_maf_alloy_rates(nlines, en, dos, volume, gs, ev, ec, &
-            loc_min, loc_max, x_ge, trim(alloy_param), dV_c2, dV_c1, dV_c0, invtau_alloy)
+            loc_min, loc_max, x_ge, dV_c2, dV_c1, dV_c0, invtau_alloy)
     end if
 
     if (fixed_n) then
@@ -1379,10 +1373,6 @@
        write(file_unit,'(A,A)') "#alloy parameter set: ", trim(alloy_label)
        write(file_unit,'(A,3(1x,es14.6))') "#dV_h(x) coefficients (x^2,x,1) [eV]: ", &
             dV_c2, dV_c1, dV_c0
-       if (x_ge > 0.30_dp .and. (trim(alloy_param) == 'r2scan-raw' .or. &
-           trim(alloy_param) == 'r2scan' .or. trim(alloy_param) == 'r2scan-relaxed')) then
-          write(file_unit,'(A)') "#High-x piecewise branch active: x>0.30 uses 0.20130368 x^2 - 0.34248702 x + 0.81052670 eV"
-       end if
        write(file_unit,'(A)') "#n-type V_Delta/V_Delta_g/V_Delta_f: published PRL 97, 096606 (2006) Table II"
        write(file_unit,'(A)') "#  (n-type channels were not re-extracted with r2SCAN)"
        write(file_unit,'("#",2A16,4A16)') "mu (eV)", "E (eV)", &
@@ -1963,15 +1953,12 @@
     ! published-soc:
     !   PRB 75, 155201 (2007) fit including spin-orbit coupling
     !   dV_h(x) = 0.1662 x^2 - 0.1061 x + 0.8049 eV.
-     ! r2scan-raw / r2scan-relaxed / r2scan:
-     !   x<=0.30 fit to the fully relaxed 64-atom HGH-parent r2SCAN raw
-     !   N*dE values (max residual 3.5e-5 eV), plus a piecewise high-x branch
-     !   for x>0.30 fitted to x=0.30,0.50,0.70,0.85 unstrained 64-atom cells
-     !   (high_x_64/high_x_64_summary.json; quadratic RMSE 0.0027 eV).
-    ! r2scan-aligned:
-    !   fit to the same relaxed cells after far-field potential alignment
-    !   (r > 8.25 Angstrom; max residual 1.2e-3 eV); carries the documented
-    !   finite-size/alignment systematic.
+    ! r2scan (aliases r2scan-raw, r2scan-relaxed, r2scan-aligned):
+    !   quadratic through N*dE(Gamma VBM triplet, Ge minus Si) of relaxed
+    !   64-atom HGH-parent r2SCAN cells on the Vegard experimental lattice at
+    !   x = 0, 0.3, 0.5, 0.7, 0.85, 1.0, with the far-field potential
+    !   alignment of a relaxed 128-atom cell (macroscopic average,
+    !   -0.01 eV); max residual 1.9 meV.
     subroutine get_maf_hole_coeffs(param, c2, c1, c0, label)
       implicit none
       character(len=*), intent(in) :: param
@@ -1988,19 +1975,14 @@
          c1 = -0.1061_dp
          c0 = 0.8049_dp
          label = 'published PRB 75, 155201 (2007) SOC fit'
-      case ('r2scan', 'r2scan-raw', 'r2scan-relaxed')
-         c2 = -0.01569828_dp
-         c1 = 0.04229629_dp
-         c0 = 0.71739845_dp
-         label = 'r2SCAN HGH-parent relaxed 64-atom raw N*dE fit'
-      case ('r2scan-aligned')
-         c2 = 0.25253308_dp
-         c1 = -0.15827573_dp
-         c0 = 0.65218451_dp
-         label = 'r2SCAN HGH-parent relaxed 64-atom far-field aligned fit'
+      case ('r2scan', 'r2scan-raw', 'r2scan-relaxed', 'r2scan-aligned')
+         c2 = -0.02385784_dp
+         c1 = 0.02663093_dp
+         c0 = 0.69563258_dp
+         label = 'r2SCAN HGH-parent relaxed 64-atom fit, 0<=x<=1'
       case default
          write(0,'(2A)') 'unknown alloy parameter set: ', trim(param)
-         write(0,*) 'valid values: published, published-soc, r2scan-raw (aliases r2scan, r2scan-relaxed), r2scan-aligned'
+         write(0,*) 'valid values: published, published-soc, r2scan (aliases r2scan-raw, r2scan-relaxed, r2scan-aligned)'
          stop 1
       end select
     end subroutine get_maf_hole_coeffs
@@ -2021,7 +2003,7 @@
     ! Valence (PRB 75, 155201 (2007), Eq. (6)):
     !   Gamma(E) = (pi/hbar) x(1-x) a0^3 |dV|^2 [rho_+(E)+rho_-(E)]
     ! with the selected dV_h(x) from get_maf_hole_coeffs (published,
-    ! published-soc, r2scan-raw, or r2scan-aligned).
+    ! published-soc, or r2scan).
     ! The valence DOS sum is taken directly from transdos and converted to
     ! the paper's per-spin convention.  In a noncollinear spinor calculation
     ! (SOC-on, gs=1) each Kramers pair is represented by two QE bands, so
@@ -2045,11 +2027,10 @@
     ! per-atom volume a0^3/8 is volume/2 for the two-atom primitive diamond
     ! cell.  rates(1:4,i) contains (intra, g, f, total) in s^-1.
     subroutine compute_maf_alloy_rates(nlines, en, dos, volume, gs, ev, ec, &
-         loc_min, loc_max, x_ge, param, c2_dV, c1_dV, c0_dV, rates)
+         loc_min, loc_max, x_ge, c2_dV, c1_dV, c0_dV, rates)
       implicit none
       integer, intent(in) :: nlines, loc_min, loc_max
       real(dp), intent(in) :: en(*), dos(*), volume, gs, ev, ec, x_ge
-      character(len=*), intent(in) :: param
       real(dp), intent(in) :: c2_dV, c1_dV, c0_dV
       real(dp), intent(out) :: rates(:,:)
       integer :: i
@@ -2062,13 +2043,6 @@
       v_delta_g = 0.0457_dp*x_ge - 0.5267_dp
       v_delta_f = -0.0415_dp*x_ge - 0.4641_dp
       dV_p      = c2_dV*x_ge*x_ge + c1_dV*x_ge + c0_dV
-      ! High-Ge 64-atom unstrained dV piecewise branch for r2scan-raw aliases.
-      ! x<=0.30 retains the original validated low-x quadratic; x>0.30 uses
-      ! the high-x 64-atom fit (0.30,0.50,0.70,0.85).
-      if (x_ge > 0.30_dp .and. (trim(param) == 'r2scan-raw' .or. &
-          trim(param) == 'r2scan' .or. trim(param) == 'r2scan-relaxed')) then
-         dV_p = 0.20130368_dp*x_ge*x_ge - 0.34248702_dp*x_ge + 0.81052670_dp
-      end if
       pref_el   = tpi/hbar * x_ge*(one-x_ge) * a0cube8
       pref_h    = pi/hbar * x_ge*(one-x_ge) * a0cube
       rates = zero
