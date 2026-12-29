@@ -278,5 +278,8 @@ the remaining performance bottlenecks.
 
 ## Licenses
 
-Patches to Quantum ESPRESSO and BoltzTraP are distributed under GPL-2.0 and
-LGPL-3.0+ licenses, respectively.
+The code written for EPIC STAR (converter, scripts, documentation, example
+drivers) is released under the MIT License, see [`LICENSE`](LICENSE). Patches to
+Quantum ESPRESSO (`src/qe-6.3-EPIC.patch`, `src/qe8-overlay/`) and BoltzTraP
+(`src/boltztrap-*.patch`) are derivative works and remain under GPL-2.0 and
+LGPL-3.0+, respectively.
