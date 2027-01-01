@@ -559,11 +559,14 @@ system size; run the target GaAs/polar case with `OMP_NUM_THREADS=1` and
    active slice is rewritten each q/window. On the local RTX 2060 SUPER q8
    benchmark (T2, 29 q) window total fell from 3.81 to 3.44 s and `g2`, `F`,
    `invq2` remained byte-identical; host and two-rank MPI GPU outputs were
-   also byte-identical. Remaining GPU opportunities: (a) persistent device
-   buffers for the per-call chunk/accumulator arrays and custom CUDA
-   launches, (b) a tiled fusion that materializes each product column once
-   without reducing occupancy, and (c) full-rate FP64 hardware or validated
-   mixed precision. The tetrahedron branch still keeps the full `el_ph_abs`
+   also byte-identical. The accumulator and pair-list arrays are now
+   persistent across q/window calls as well (byte-identical outputs; the
+   local q8 wall time is statistically unchanged because symmetry, not
+   allocation, dominates there). Remaining GPU opportunities: (a) persistent
+   device storage for the variable-size `el_ph_abs_chunk` and custom CUDA
+   stream launches, (b) a tiled fusion that materializes each product column
+   once without reducing occupancy, and (c) full-rate FP64 hardware or
+   validated mixed precision. The tetrahedron branch still keeps the full `el_ph_abs`
    table and is not GPU-accelerated. The optimized kernel requires
    FP64-capable hardware; the consumer RTX 2060 SUPER boundary remains
    host-favored.

@@ -428,6 +428,11 @@ program epic
   real(dp) :: qdir_qx, qdir_qy, qdir_qz, qdir_ww, qdir_tt, qdir_pp, qdir_fr, qdir_cc
   real(dp) :: qhat_q(3), normq, qdot, best_qdot
   integer :: gpu_status
+  integer :: ws_max_pairs
+  logical :: ws_gpu_created
+  complex(dp), allocatable :: ws_sum_dev(:,:)
+  real(dp), allocatable :: ws_vtmp1_dev(:), ws_lr_dev(:)
+  integer, allocatable :: ws_pair_jj(:), ws_pair_kk(:)
 
   real(dp), allocatable :: gavg(:,:,:,:)
   real(dp), allocatable :: qdir_qhat(:,:), qdir_c2(:,:), qdir_w(:), lr_q_weight(:)
@@ -480,6 +485,7 @@ program epic
   epic_use_blas = .false.
   epic_verbose = .false.
   gpu_contract = .false.
+  ws_gpu_created = .false.
   call get_environment_variable('EPIC_MAX_MEM_MB', env_buf, status=env_status)
   if (env_status == 0) then
     read(env_buf, *, iostat=env_ios) epic_use_blas_int
@@ -500,6 +506,7 @@ program epic
   ! It builds only the nonzero Gaussian weights in shared memory and keeps
   ! the host summation order; the default remains host direct-sparse.
   gpu_contract = .false.
+  ws_gpu_created = .false.
   call get_environment_variable('EPIC_USE_GPU_CONTRACT', env_buf, status=env_status)
   if (env_status == 0) then
     read(env_buf, *, iostat=env_ios) epic_use_blas_int
@@ -1158,7 +1165,14 @@ program epic
     deallocate(gauss_ee)
   end if
   gauss_ee_gpu_persistent = .false.
+  if (ws_gpu_created) then
+    !$acc exit data delete(ws_sum_dev,ws_vtmp1_dev,ws_lr_dev,ws_pair_jj,ws_pair_kk)
+    ws_gpu_created = .false.
+  end if
 #endif
+  if (allocated(ws_sum_dev)) then
+    deallocate(ws_sum_dev, ws_vtmp1_dev, ws_lr_dev, ws_pair_jj, ws_pair_kk)
+  end if
   close(uni, status = 'keep')
 
 #ifdef __MPI
@@ -1330,12 +1344,9 @@ contains
     logical :: use_gpu_here
     complex(dp), allocatable :: el_ph_abs_chunk(:,:,:,:,:)
     complex(dp), allocatable :: sum_blk(:,:,:,:)
-    complex(dp), allocatable :: sum_dev(:,:)
     complex(dp), allocatable :: wcol(:)
     complex(dp), allocatable :: el_ph_sum_t(:,:)
     real(dp), allocatable :: vtmp1_blk(:,:), lr_blk(:,:)
-    real(dp), allocatable :: vtmp1_dev(:), lr_dev(:)
-    integer, allocatable :: pair_jj_list(:), pair_kk_list(:)
     real(dp) :: t_sym0, t_sym1, t_build0, t_build1, t_contract0, t_contract1
 
     ne_win = ne(ii_win)
@@ -1399,12 +1410,20 @@ contains
     allocate(sum_blk(nmodes, nmodes, nb_jj, nom))
     allocate(vtmp1_blk(nb_jj, nom))
     allocate(lr_blk(nb_jj, nom))
-    allocate(pair_jj_list(nmax_pairs), pair_kk_list(nmax_pairs))
-    allocate(sum_dev(1,1), vtmp1_dev(1), lr_dev(1))
-    if (use_gpu_here) then
-      deallocate(sum_dev, vtmp1_dev, lr_dev)
-      allocate(sum_dev(mmat, nmax_pairs))
-      allocate(vtmp1_dev(nmax_pairs), lr_dev(nmax_pairs))
+    ! Persistent host/device workspace for GPU contraction.  Allocate at the
+    ! maximum pair capacity once, and keep the device allocation alive across
+    ! every q/window call; only the active pair list is updated per block.
+    if (.not. allocated(ws_sum_dev)) then
+      ws_max_pairs = max(1, nemax * (2*ndemax - 1))
+      allocate(ws_sum_dev(mmat, ws_max_pairs))
+      allocate(ws_vtmp1_dev(ws_max_pairs), ws_lr_dev(ws_max_pairs))
+      allocate(ws_pair_jj(ws_max_pairs), ws_pair_kk(ws_max_pairs))
+    end if
+    if (use_gpu_here .and. .not. ws_gpu_created) then
+#ifdef __CUDA
+      !$acc enter data create(ws_sum_dev,ws_vtmp1_dev,ws_lr_dev,ws_pair_jj,ws_pair_kk)
+#endif
+      ws_gpu_created = .true.
     end if
 
     weight0_l = wq(iq_win) * wspin
@@ -1413,8 +1432,9 @@ contains
     ! the GPU-contraction path.  Host-contraction paths build and contract
     ! el_ph_abs on the host with OpenMP and skip all OpenACC transfers.
     !$acc data if(use_gpu_here) present(gauss_ee) &
+    !$acc&     present(ws_sum_dev,ws_vtmp1_dev,ws_lr_dev,ws_pair_jj,ws_pair_kk) &
     !$acc&     copyin(el_ph_win,wk,ikks,ikqs) &
-    !$acc&     create(el_ph_abs_chunk,sum_dev,vtmp1_dev,lr_dev,pair_jj_list,pair_kk_list)
+    !$acc&     create(el_ph_abs_chunk)
 
     do jj0 = 1, ne_win, nb_jj
       jj_end = min(jj0 + nb_jj - 1, ne_win)
@@ -1425,10 +1445,10 @@ contains
       if (use_gpu_here) then
         ! Zero the device accumulator and enumerate only the active (jj,kk)
         ! pairs for this jj block.
-        !$acc parallel loop collapse(2) present(sum_dev)
+        !$acc parallel loop collapse(2) present(ws_sum_dev)
         do col_g = 1, nmax_pairs
           do row_g = 1, mmat
-            sum_dev(row_g, col_g) = c_zero
+            ws_sum_dev(row_g, col_g) = c_zero
           end do
         end do
         npairs_active = 0
@@ -1438,18 +1458,18 @@ contains
           kk_hi = min(2 * ndemax - 1, nemax + ndemax)
           do kk = kk_lo, kk_hi
             npairs_active = npairs_active + 1
-            pair_jj_list(npairs_active) = jj_local
-            pair_kk_list(npairs_active) = kk
+            ws_pair_jj(npairs_active) = jj_local
+            ws_pair_kk(npairs_active) = kk
           end do
         end do
         ! Zero the per-pair scalar accumulators on the device and publish the
         ! active pair index lists for the GPU weight builder.
-        !$acc parallel loop present(vtmp1_dev,lr_dev)
+        !$acc parallel loop present(ws_vtmp1_dev,ws_lr_dev)
         do pair_idx = 1, nmax_pairs
-          vtmp1_dev(pair_idx) = 0.0_dp
-          lr_dev(pair_idx) = 0.0_dp
+          ws_vtmp1_dev(pair_idx) = 0.0_dp
+          ws_lr_dev(pair_idx) = 0.0_dp
         end do
-        !$acc update device(pair_jj_list,pair_kk_list)
+        !$acc update device(ws_pair_jj,ws_pair_kk)
       end if
 
       do nk0 = 1, nksqtot, nkchunk
@@ -1578,10 +1598,10 @@ contains
           ! builds only nonzero Gaussian weights and preserves the host
           ! direct-sparse summation order.
           !$acc host_data use_device(el_ph_abs_chunk, gauss_ee, wk, ikks, ikqs, &
-          !$acc&   pair_jj_list, pair_kk_list, sum_dev, vtmp1_dev, lr_dev)
+          !$acc&   ws_pair_jj, ws_pair_kk, ws_sum_dev, ws_vtmp1_dev, ws_lr_dev)
           gpu_status = epic_gpu_sparse_contract( &
               el_ph_abs_chunk, gauss_ee, wk, ikks, ikqs, &
-              pair_jj_list, pair_kk_list, sum_dev, vtmp1_dev, lr_dev, &
+              ws_pair_jj, ws_pair_kk, ws_sum_dev, ws_vtmp1_dev, ws_lr_dev, &
               mmat, nmodes, nsub, gauss_nsub_stride, &
               nkstot, gauss_nk_stride, nemax + ndemax, &
               nk0, nkc, jj0, ndemax, npairs_active, weight0_l)
@@ -1598,16 +1618,16 @@ contains
       if (use_gpu_here) then
         ! Bring the completed pair matrices back once per jj block and
         ! scatter them into the host sum_blk layout used by symmetry.
-        !$acc update host(sum_dev,vtmp1_dev,lr_dev)
+        !$acc update host(ws_sum_dev,ws_vtmp1_dev,ws_lr_dev)
         do pair_idx = 1, npairs_active
-          jj_local = pair_jj_list(pair_idx)
-          kk = pair_kk_list(pair_idx)
-          vtmp1_blk(jj_local, kk) = vtmp1_dev(pair_idx)
-          lr_blk(jj_local, kk) = lr_dev(pair_idx)
+          jj_local = ws_pair_jj(pair_idx)
+          kk = ws_pair_kk(pair_idx)
+          vtmp1_blk(jj_local, kk) = ws_vtmp1_dev(pair_idx)
+          lr_blk(jj_local, kk) = ws_lr_dev(pair_idx)
           do jpert = 1, nmodes
             do ipert = 1, nmodes
               sum_blk(ipert, jpert, jj_local, kk) = &
-                  sum_dev((jpert - 1) * nmodes + ipert, pair_idx)
+                  ws_sum_dev((jpert - 1) * nmodes + ipert, pair_idx)
             end do
           end do
         end do
@@ -1671,10 +1691,9 @@ contains
     deallocate(sum_blk)
     deallocate(vtmp1_blk)
     deallocate(lr_blk)
-    deallocate(sum_dev, vtmp1_dev, lr_dev, pair_jj_list, pair_kk_list)
     ! Keep host/device memory bounded between q/window calls.
     if (mpi_rank == 0 .and. epic_verbose) then
-      write(6, '("    gaussian workspace released: ",i0," B (budget ",i0," B)")') &
+      write(6, '("    gaussian host buffers released: ",i0," B (budget ",i0," B)")') &
           bytes_per_k + bytes_per_jj, budget_bytes
     end if
   end subroutine gaussian_scatter_window

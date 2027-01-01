@@ -356,8 +356,11 @@ See `docs/WORKFLOW.md` §10 and `docs/AUDIT.md` §1.10; validate with
   On the local RTX 2060 SUPER q8 benchmark (`fr00`, T2, 29 q) this cut the
   window total from 3.81 to 3.44 s with byte-identical `g2`, `F`, and
   `invq2`; host-path outputs are also byte-identical to the previous binary.
-  Remaining GPU overhead is host symmetry, per-window chunk OpenACC
-  allocation, and serial q-block I/O.
+  The pair accumulators (`sum_dev`, `vtmp1_dev`, `lr_dev`) and active pair
+  lists are also allocated once per run and kept device-resident across all
+  windows; local q8 output is still byte-identical. Remaining GPU overhead
+  is host symmetry, the per-window `el_ph_abs_chunk` allocation, and serial
+  q-block I/O.
 - **MPI/I/O hardening:** rank 0 now broadcasts the `epa.k` record index to
   all MPI ranks once (no duplicate full-file metadata scan), and
   `tau.epic.x` reads `epic.g2`/`epic.invq2` body records through a
