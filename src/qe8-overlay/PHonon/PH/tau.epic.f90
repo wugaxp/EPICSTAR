@@ -187,6 +187,9 @@
     character (len=256)                     :: f_dos, f_sig, f_curv
     logical                                 :: use_onsager, use_onsager_meff
     character (len=50)                      :: outfmt
+    character (len=8192)                    :: rec_line
+    character (len=64)                      :: fmt_g2
+    integer                                 :: rec_i, rec_j, rec_k, rec_stat
     character (len=50)                      :: epic_type
     character (len=50)                      :: base_type
     character (len=50)                      :: alloy_param
@@ -789,16 +792,50 @@
       gavg_tmp = zero 
       gavg_v   = zero 
       gavg_c   = zero 
+      ! Fast path for epic.x's fixed-width (3i8, nmodes e18.8e3) body
+      ! records: read one character record and parse it internally.  If a
+      ! legacy/externally rewritten file uses different spacing, fall back
+      ! to list-directed parsing of the same record, so the format remains
+      ! backward compatible.
+      write(fmt_g2, '("(3i8,",i0,"e18.8e3)")') nmodes
       do i = 1, nev
          do j = 1, ndegrid
-            read(file_unit,*) dummyi, ii, jj, (gavg_tmp(nu),nu=1,nmodes)
-            gavg_v(:,jj,ii) = gavg_tmp(:)
+            read(file_unit,'(a)',iostat=rec_stat) rec_line
+            if (rec_stat /= 0) then
+               write(0,'(A,2I8)') 'unexpected EOF in epic.g2 valence record at ', i, j
+               stop 1
+            end if
+            read(rec_line,fmt_g2,iostat=rec_stat) rec_k, rec_i, rec_j, &
+                 (gavg_tmp(nu),nu=1,nmodes)
+            if (rec_stat /= 0 .or. rec_i /= i .or. rec_j /= j) then
+               read(rec_line,*,iostat=rec_stat) rec_k, rec_i, rec_j, &
+                    (gavg_tmp(nu),nu=1,nmodes)
+            end if
+            if (rec_stat /= 0) then
+               write(0,'(A,2I8)') 'cannot parse epic.g2 valence record at ', i, j
+               stop 1
+            end if
+            gavg_v(:,j,i) = gavg_tmp(:)
          end do
       end do
       do i = 1, nec
          do j = 1, ndegrid
-            read(file_unit,*) dummyi, ii, jj, (gavg_tmp(nu),nu=1,nmodes)
-            gavg_c(:,jj,ii) = gavg_tmp(:)
+            read(file_unit,'(a)',iostat=rec_stat) rec_line
+            if (rec_stat /= 0) then
+               write(0,'(A,2I8)') 'unexpected EOF in epic.g2 conduction record at ', i, j
+               stop 1
+            end if
+            read(rec_line,fmt_g2,iostat=rec_stat) rec_k, rec_i, rec_j, &
+                 (gavg_tmp(nu),nu=1,nmodes)
+            if (rec_stat /= 0 .or. rec_i /= i .or. rec_j /= j) then
+               read(rec_line,*,iostat=rec_stat) rec_k, rec_i, rec_j, &
+                    (gavg_tmp(nu),nu=1,nmodes)
+            end if
+            if (rec_stat /= 0) then
+               write(0,'(A,2I8)') 'cannot parse epic.g2 conduction record at ', i, j
+               stop 1
+            end if
+            gavg_c(:,j,i) = gavg_tmp(:)
          end do
       end do
       close(file_unit)
@@ -873,16 +910,45 @@
          read(file_unit,*) ! conduction band edge, bin size (negative), number of bins
          read(file_unit,*) ! average phonon frequency
          if (.not. allocated(gavg_tmp)) allocate(gavg_tmp(nmodes))
+         write(fmt_g2, '("(3i8,",i0,"e18.8e3)")') nmodes
          do i = 1, nev
             do j = 1, ndegrid
-               read(file_unit,*) dummyi, ii, jj, (gavg_tmp(nu),nu=1,nmodes)
-               gavg_v(:,jj,ii) = gavg_v(:,jj,ii) - gavg_tmp(:) * c2froh(:)
+               read(file_unit,'(a)',iostat=rec_stat) rec_line
+               if (rec_stat /= 0) then
+                  write(0,'(A,2I8)') 'unexpected EOF in epic.invq2 valence record at ', i, j
+                  stop 1
+               end if
+               read(rec_line,fmt_g2,iostat=rec_stat) rec_k, rec_i, rec_j, &
+                    (gavg_tmp(nu),nu=1,nmodes)
+               if (rec_stat /= 0 .or. rec_i /= i .or. rec_j /= j) then
+                  read(rec_line,*,iostat=rec_stat) rec_k, rec_i, rec_j, &
+                       (gavg_tmp(nu),nu=1,nmodes)
+               end if
+               if (rec_stat /= 0) then
+                  write(0,'(A,2I8)') 'cannot parse epic.invq2 valence record at ', i, j
+                  stop 1
+               end if
+               gavg_v(:,j,i) = gavg_v(:,j,i) - gavg_tmp(:) * c2froh(:)
             end do
          end do
          do i = 1, nec
             do j = 1, ndegrid
-               read(file_unit,*) dummyi, ii, jj, (gavg_tmp(nu),nu=1,nmodes)
-               gavg_c(:,jj,ii) = gavg_c(:,jj,ii) - gavg_tmp(:) * c2froh(:)
+               read(file_unit,'(a)',iostat=rec_stat) rec_line
+               if (rec_stat /= 0) then
+                  write(0,'(A,2I8)') 'unexpected EOF in epic.invq2 conduction record at ', i, j
+                  stop 1
+               end if
+               read(rec_line,fmt_g2,iostat=rec_stat) rec_k, rec_i, rec_j, &
+                    (gavg_tmp(nu),nu=1,nmodes)
+               if (rec_stat /= 0 .or. rec_i /= i .or. rec_j /= j) then
+                  read(rec_line,*,iostat=rec_stat) rec_k, rec_i, rec_j, &
+                       (gavg_tmp(nu),nu=1,nmodes)
+               end if
+               if (rec_stat /= 0) then
+                  write(0,'(A,2I8)') 'cannot parse epic.invq2 conduction record at ', i, j
+                  stop 1
+               end if
+               gavg_c(:,j,i) = gavg_c(:,j,i) - gavg_tmp(:) * c2froh(:)
             end do
          end do
          close(file_unit)
@@ -1550,6 +1616,10 @@
        end do
     end do
     !$omp end parallel do
+    ! m_eff_b is allocated once per chemical-potential block when
+    ! Frohlich/impurity/neutral scattering is active; release it before the
+    ! next block so nmu > 64 does not stop with "array already allocated".
+    if (allocated(m_eff_b)) deallocate(m_eff_b)
     end do ! mb0 block
 
     sigma   = sigma_e + sigma_h

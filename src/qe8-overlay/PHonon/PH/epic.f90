@@ -595,10 +595,34 @@ program epic
   ! blocks instead of walking every payload record twice.
   open(uni, file = fni, form = 'unformatted', access = 'stream', &
       status = 'old', action = 'read')
-  call index_unformatted_stream(uni, rec_pos, rec_len, nrec_file, ios)
-  if (ios /= 0 .or. nrec_file < 2) then
-    write(0, '("failed to index unformatted epa.k: ", a)') trim(fni)
-    stop 1
+  if (mpi_size > 1) then
+    ! Rank 0 scans the record markers once and broadcasts the index.  All
+    ! ranks still open their own stream handle below for owned-q payload
+    ! reads, but they no longer repeat the full-file metadata scan.
+    if (mpi_rank == 0) call index_unformatted_stream(uni, rec_pos, rec_len, nrec_file, ios)
+    call MPI_BCAST(ios, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
+    if (ios == 0) call MPI_BCAST(nrec_file, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
+    if (mpi_ierr /= MPI_SUCCESS) then
+      write(0, '("MPI_BCAST failed for epa.k index with code ",i0)') mpi_ierr
+      stop 1
+    end if
+    if (ios /= 0 .or. nrec_file < 2) then
+      write(0, '("failed to index unformatted epa.k: ", a, " on rank 0")') trim(fni)
+      stop 1
+    end if
+    if (mpi_rank /= 0) allocate(rec_pos(nrec_file), rec_len(nrec_file))
+    call MPI_BCAST(rec_pos, nrec_file, MPI_INTEGER8, 0, MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(rec_len, nrec_file, MPI_INTEGER8, 0, MPI_COMM_WORLD, mpi_ierr)
+    if (mpi_ierr /= MPI_SUCCESS) then
+      write(0, '("MPI_BCAST failed for epa.k offsets with code ",i0)') mpi_ierr
+      stop 1
+    end if
+  else
+    call index_unformatted_stream(uni, rec_pos, rec_len, nrec_file, ios)
+    if (ios /= 0 .or. nrec_file < 2) then
+      write(0, '("failed to index unformatted epa.k: ", a)') trim(fni)
+      stop 1
+    end if
   end if
   read(uni, pos = rec_pos(2) + 4_8) ii, nat, ii, ii, nsym, ii, ii, &
       ii, nspin, nbnd, nmodes, nqs

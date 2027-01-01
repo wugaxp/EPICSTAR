@@ -352,6 +352,13 @@ See `docs/WORKFLOW.md` §10 and `docs/AUDIT.md` §1.10; validate with
   SUPER (1:32 FP64:FP32) the host path still wins. Remaining GPU overhead
   is per-window OpenACC buffer creation, host symmetry, and serial q-block
   I/O; persistent device buffers remain the next GPU optimization.
+- **MPI/I/O hardening:** rank 0 now broadcasts the `epa.k` record index to
+  all MPI ranks once (no duplicate full-file metadata scan), and
+  `tau.epic.x` reads `epic.g2`/`epic.invq2` body records through a
+  fixed-format fast path with automatic legacy fallback.  The latter also
+  fixes a multi-block `m_eff_b` allocation leak that affected `nmu > 64`
+  with impurity/Frohlich modes; local Si `nmu=200` now completes and matches
+  the `nmu=2` endpoints.  See `docs/AUDIT.md` §3.5.
 - **`tau.epic.x` memory reduction.** The transport distribution is fused
   into the conductivity/Seebeck/thermal moment loop; the full
   `tdf(3,3,nlines,nmu)` array is no longer allocated or read back. The

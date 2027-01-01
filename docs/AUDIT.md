@@ -829,3 +829,32 @@ parameterization:
   kernel from energy-averaged `epic.g2` and does not add Wannier overhead to
   the fast native path.  MRTA for inelastic kernels uses the standard
   angular-weighted diagonal convention and should be interpreted accordingly.
+
+### 3.5 2027-01 MPI/I/O hardening (P1 #7 partial)
+
+- **`epic.x` record-index broadcast.** With MPI enabled, rank 0 now scans the
+  unformatted `epa.k` record markers once and broadcasts `rec_pos/rec_len`; all
+  ranks still open their own stream handle and read only their assigned q
+  payloads, but they no longer repeat the full-file metadata scan.  Local
+  q8 `fr00` check (2-core RTX 2060 host, two oversubscribed MPI ranks vs one
+  rank): output `fr00.epic.g2` and `fr00.epic.F` byte-identical to the serial
+  baseline; 2-rank wall 4.08 s vs 4.92 s one-rank on this small local case
+  (not a production scaling claim).  The local GPU sparse path also runs after
+  the change and matches the host g2 within 1.0e-10 absolute (last printed
+  digit only).
+- **`tau.epic.x` formatted-reader fast path and multi-block fix.**
+  `epic.g2` and `epic.invq2` body records are parsed from a character line
+  using the fixed `(3i8, nmodes e18.8e3)` format first, with an automatic
+  internal list-directed fallback for legacy/reformatted files.  The old and
+  new binaries reproduce the official Si benchmark outputs (sigma, mobility,
+  tau, invtau, ncarrier, Seebeck, invtau_imp) byte-for-byte at `nmu=2`; a
+  deliberate spacing change in the first g2 body record still parses via the
+  fallback and reproduces the same mobilities.  While testing the blocked
+  reader, a pre-existing `m_eff_b` allocation leak was found for
+  `nmu > 64` in the `imp`/Frohlich/neutral paths: it is now deallocated at the
+  end of each `nmu` block.  The local Si `nmu=200` run now completes
+  (1.40 s, 2 threads) and reproduces the `nmu=2` endpoint mobilities exactly.
+- **Still open:** native MPI-IO collective payload reads, persistent GPU
+  device workspaces/custom CUDA launch, `tau.epic.x` MPI/GPU parallelization,
+  and a binary cache remain boundaries; the local RTX 2060 (1:32 FP64:FP32)
+  confirms the existing host-favored consumer-GPU boundary.

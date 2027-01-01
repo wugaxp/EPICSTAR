@@ -392,3 +392,13 @@ Direct Onsager spectra are also available as an optional non-Wannier route:
 `PREFIX.onsager.{transdos,sigxx,m_eff}`, and `tau.epic.x` auto-selects them
 when present.  The Si benchmark fixed-doping mobility differs from the
 BoltzTraP path by -5.7 % (see `docs/WORKFLOW.md` and `docs/AUDIT.md`).
+
+### MPI/I/O hardening (2027-01)
+
+`epic.x` broadcasts the `epa.k` record index from rank 0 instead of rescanning
+the full file on every MPI rank.  `tau.epic.x` uses a fixed-format fast reader
+for `epic.g2`/`epic.invq2` body records with automatic legacy fallback, and
+releases its per-block `m_eff_b` workspace so `nmu > 64` impurity/Frohlich
+runs complete correctly.  Outputs are byte-identical on the Si benchmark; see
+`docs/AUDIT.md` §3.5 for local checks and the remaining MPI-IO/GPU persistent
+workspace boundary.
