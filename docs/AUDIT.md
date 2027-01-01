@@ -851,6 +851,37 @@ parameterization:
   the fast native path.  MRTA for inelastic kernels uses the standard
   angular-weighted diagonal convention and should be interpreted accordingly.
 
+
+### 1.11 Analytical high-throughput mode (P2 #9)
+
+- Added `scripts/analytical_transport.py`, an explicitly approximate
+  parabolic-band RTA mode modeled on the lightweight AMSET workflow.  It is
+  independent of the DFPT EPA route, never reads `epic.g2`, and raises an
+  error if a config sets `dfpt_epa`/`use_dfpt_epa`, preventing accidental
+  double counting with periodic DFPT scattering.
+- Implemented channels: scalar acoustic deformation potential (ADP), finite
+  temperature Fröhlich polar optical (POP) with absorption/emission, Brooks-
+  Herring ionized impurity (IMP) with Fermi-surface screening, Erginsoy
+  neutral impurity, and constant-potential alloy scattering using the same
+  volume/DOS convention as the `tau.epic.x constant` mode.
+- Input is a self-contained JSON material config (bands with effective
+  masses/valley degeneracy/edge offsets, dielectric constants, channel
+  parameters, T and density arrays); output is JSON and optional CSV with
+  fixed-density mobility, chemical potential, conductivity and band metadata.
+- Local validation (`scripts/validate_analytical_transport.py`; no remote
+  jobs): constant neutral-impurity rate reproduces exact `e*tau/m*` Drude
+  mobility at 300/600 K and 1e16/1e20 m^-3 (max relative error 3.6e-4 from
+  finite energy-grid integration); POP rate agrees with an independent
+  4001-point angular quadrature at 20/50/100 meV to 3e-6; Brooks-Herring
+  rate agrees with independent quadrature to 3e-4; mixed-channel run returns
+  finite positive mobility; DFPT EPA combination is rejected.
+- Boundary: the model is a screening/order-of-magnitude tool, not a
+  replacement for DFPT EPA.  It assumes isotropic parabolic bands,
+  intravalley-only channels, no wavefunction overlap, no piezoelectric (PIE)
+  channel, and no spinor/SOC reconstruction.  AMSET is not installed locally,
+  so the validation is against independent SI formulas/quadrature rather than
+  a direct AMSET numerical benchmark.
+
 ### 3.5 2027-01 MPI/I/O hardening (P1 #7 partial)
 
 - **`epic.x` record-index broadcast.** With MPI enabled, rank 0 now scans the

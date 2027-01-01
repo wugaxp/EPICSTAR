@@ -355,6 +355,36 @@ default `tau.epic.x` workflow.  See `docs/WORKFLOW.md` for the NPZ schema and
 two-state backscattering model, isotropic sphere MRTA/iterative check,
 independent dense solve, and non-symmetric-kernel rejection).
 
+
+#### Optional analytical high-throughput mode (AMSET-style, separate path)
+
+For rapid screening, parameter studies, or machines without a DFPT EPA
+workflow, `scripts/analytical_transport.py` implements a lightweight
+effective-mass/parabolic-band RTA model.  It is deliberately **separate** from
+the first-principles `epic.x` + `tau.epic.x` route: it never reads
+`epic.g2`, and it rejects a config that requests DFPT EPA combination, so
+there is no double counting of phonon scattering.
+
+The model uses isotropic parabolic bands with an explicit band list
+(`mass_m0`, `valley_degeneracy`, `edge_offset_eV`) and the following optional
+analytical channels:
+
+- `adp`: acoustic deformation potential (scalar deformation potential and
+  elastic constant, or density + sound velocity);
+- `pop`: Fröhlich polar-optical phonon scattering (LO frequency and
+  static/high-frequency dielectric constants);
+- `imp`: Brooks-Herring ionized-impurity scattering with Fermi-surface
+  screening;
+- `neutral`: Erginsoy neutral-impurity scattering;
+- `alloy`: constant-potential alloy scattering using the total DOS
+  (same convention as the `constant` mode of `tau.epic.x`).
+
+It accepts temperature and carrier-density arrays in a JSON config and writes
+a JSON/CSV table of fixed-density mobility.  `scripts/validate_analytical_transport.py`
+checks the exact constant-tau Drude limit, independent angular quadratures
+for POP and Brooks-Herring rates, mixed channels, and the DFPT-EPA exclusion.
+See `docs/WORKFLOW.md` section 11 for the schema and limitations.
+
 ### Output files and conventions
 
 `epic.x` generates `prefix.epic.g2` (generalized Eliashberg function),

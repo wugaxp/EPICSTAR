@@ -456,3 +456,13 @@ Generic alloy input is documented in `docs/WORKFLOW.md` and `docs/AUDIT.md`
 provides a material-agnostic constant scattering potential using total
 `transdos` DOS. `scripts/export_multivalley_alloy_table.py` writes the SiGe
 Stage-E table and `scripts/validate_alloy_table.py` cross-checks it.
+
+### Optional analytical high-throughput mode
+
+`scripts/analytical_transport.py` is an explicitly approximate, AMSET-style
+parabolic-band RTA mode for rapid screening.  It accepts a JSON config with
+effective masses, band degeneracies/offsets and optional ADP/POP/IMP/neutral/
+constant-alloy parameters, plus temperature and carrier-density arrays.  It
+does not read `epic.g2` and rejects `dfpt_epa=true` configs; use it instead of
+the DFPT EPA workflow, never as an additional default channel.  See
+`docs/WORKFLOW.md` section 11 and `scripts/validate_analytical_transport.py`.

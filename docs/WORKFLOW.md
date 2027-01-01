@@ -936,3 +936,94 @@ The validation tests an exact two-state backscattering model
 the `1/(1-a/3)` angular trend), an independent dense linear solve of a
 random symmetric kernel, and rejection of a non-symmetric kernel.  This is
 an optional solver; it does not alter the default SMRTA `tau.epic.x` results.
+
+
+## 11. Optional analytical high-throughput mode (AMSET-style)
+
+`scripts/analytical_transport.py` provides a fast, deliberately approximate
+alternate path for screening.  It is **not** the DFPT EPA workflow and never
+reads `epic.g2`; a config requesting `dfpt_epa` is rejected.  Use either the
+DFPT EPA path (`epic.x` + `tau.epic.x`) or this analytical model, not both
+summed together.
+
+### 11.1 Model and input schema
+
+The model assumes isotropic parabolic bands and intravalley RTA scattering.
+A JSON config specifies material bands for one or both carriers, dielectric
+constants, optional scattering channels, and temperature/density grids:
+
+```json
+{
+  "material": "example",
+  "temperature_K": [300.0, 450.0],
+  "carrier_density_m3": [1.0e16, 1.0e18],
+  "dielectric": {"static": 11.7, "high_frequency": 10.5},
+  "bands": {
+    "electron": {
+      "spin_degeneracy": 2,
+      "bands": [
+        {"mass_m0": 0.30, "valley_degeneracy": 1, "edge_offset_eV": 0.0}
+      ]
+    }
+  },
+  "scattering": {
+    "adp": {"deformation_potential_eV": 8.0, "elastic_constant_GPa": 160.0},
+    "pop": {"frequency_eV": 0.05},
+    "imp": {"n_imp_m3": 1.0e22, "charge_state": 1},
+    "neutral": {"n_neutral_m3": 1.0e19},
+    "alloy": {"potential_eV": 0.5, "alloy_weight": 0.25, "volume_A3": 40.0}
+  }
+}
+```
+
+Run:
+
+```bash
+python scripts/analytical_transport.py config.json \
+    --carrier electron --output result.json --csv result.csv
+```
+
+`adp` uses either `elastic_constant_GPa` or
+`density_kg_m3` + `sound_velocity_m_s`; `pop` uses the top-level static and
+high-frequency dielectric constants; `alloy` uses the same constant-potential
+convention as `tau.epic.x` (`w V U^2` times total per-spin DOS).  Values for
+effective masses and deformation potentials must be supplied from a converged
+band/DFT calculation; this mode does not infer them from a QE output.
+
+### 11.2 Formulas implemented
+
+The transport calculation solves for the chemical potential at fixed carrier
+density using Fermi-Dirac statistics and evaluates
+
+\[
+\sigma = \frac{g_s e^2}{3}\int dE\, \sum_i g_i(E) v_i^2(E)\tau_i(E)
+\left(-\frac{\partial f}{\partial E}\right),
+\qquad \mu_{\rm mob}=\sigma/(e n).
+\]
+
+Current channel implementations are:
+
+- acoustic deformation potential:
+  \(\tau^{-1}_{ac} = (2\pi/\hbar)(D_A^2 k_BT/C)g_{\rm tot}(E)\);
+- polar optical:
+  Fröhlich \(1/q^2\) golden-rule rate with angular integration, including
+  absorption and emission for a single effective LO frequency;
+- ionized impurity: Brooks-Herring screened Coulomb rate with screening from
+  \(\beta^2=(e^2/\epsilon_0\epsilon_s)\,\partial n/\partial\mu\);
+- neutral impurity: Erginsoy constant rate
+  \(\tau^{-1}=20\epsilon_s\epsilon_0 N_n\hbar^3/(e^2 m^{*2})\);
+- constant alloy potential:
+  \(\tau^{-1}=(\pi/\hbar)\,w V_{\rm cell}U^2 g_{\rm tot}(E)\).
+
+`scripts/validate_analytical_transport.py` checks the exact Drude
+constant-tau limit, independent numerical angular quadratures for POP and
+Brooks-Herring rates, mixed channels, and the DFPT-EPA exclusion.
+
+### 11.3 Boundaries
+
+This mode is intentionally approximate and should not be mixed into
+first-principles production results.  It omits intervalley/valley-repopulation
+scattering, anisotropic warped valence bands, wavefunction overlap integrals,
+polar piezoelectric (PIE) scattering, and spinor/SOC band reconstruction.
+It is suitable for rapid screening and independent order-of-magnitude checks;
+quantitative SiGe production remains on the DFPT EPA path.
