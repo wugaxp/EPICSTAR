@@ -347,8 +347,8 @@ distinction is intentional.
 `scripts/q2d_dipolar.py --self-test` checks the plane-wave limit
 (`M(q=0)=1`, grid-averaged sign function for `S`) and the 2D parabolic
 Keldysh integral with and without `alpha2D` screening.  On local QE data
-(`/tmp/mos2_q2d`, a 3x3x1 non-SOC MoS2 NSCF plus the Gamma `ph.x` XML taken
-from the QE `epw_2D` test input), it gives:
+(a local 3x3x1 non-SOC MoS2 NSCF run plus the Gamma `ph.x` XML taken from
+the QE `epw_2D` test input), it gives:
 
 - slab geometry: area `8.789280 Ang^2`, effective height `16.999976 Ang`;
 - `alpha2D` trace: `16.277436 Ang` (in-plane `epsilon_inf ~ 7` in that run);
