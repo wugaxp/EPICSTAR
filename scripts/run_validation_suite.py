@@ -113,16 +113,18 @@ def main(argv=None):
         ("iterative_bte_validation", "validate_iterative_bte.py"),
         ("analytical_transport_validation", "validate_analytical_transport.py"),
         ("cross_code_self_test", "cross_code_benchmark.py"),
+        ("q2d_validation", "validate_q2d.py"),
     ):
         cmd = [py, str(HERE / script)]
-        if name == "cross_code_self_test":
+        if name in ("cross_code_self_test", "q2d_validation"):
             cmd.append("--self-test")
         checks.append(run_one(name, cmd, args.timeout))
 
     # Explicitly report data-dependent validators as skipped (not silently lost).
     for script in ("validate_alloy_table.py", "validate_frohlich_qdir.py",
                    "validate_neutral_impurity.py", "validate_onsager_direct.py",
-                   "validate_optimized_tetra.py", "validate_soc.py"):
+                   "validate_optimized_tetra.py", "validate_soc.py",
+                   "validate_q2d.py"):
         checks.append({
             "name": script.replace("validate_", "data_").replace(".py", ""),
             "status": "skipped",

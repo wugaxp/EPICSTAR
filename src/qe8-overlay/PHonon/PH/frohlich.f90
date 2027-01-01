@@ -104,6 +104,11 @@ program frohlich
 !  filxsf  character as above, in axsf format suitable for xcrysden
 !                    (default: filxsf='dynmat.axsf')
 !  loto_2d logical set to .true. to activate two-dimensional treatment of LO-TO splitting.
+!  lfroh_2d logical set to .true. to write the opt-in Q2D long-wavelength
+!                    table fildyn.froh.q2d (Deng-Wu Q2D dipolar mode) and
+!                    a zero-3D-coupling .froh companion.  See the
+!                    write_q2d_table comments; q2d_s2 is the out-of-plane
+!                    S^2 scalar hook (default 0.0).
 !
   USE kinds, ONLY: DP
 ! USE mp,         ONLY : mp_bcast
@@ -124,7 +129,8 @@ program frohlich
   character(len=256):: fildyn, filout, filmol, filxsf, fileig
   character(len=6) :: atm(ntypx)
   character(len=10) :: asr
-  logical :: lread, gamma_, gamma, loto_2d
+  logical :: lread, gamma_, gamma, loto_2d, lfroh_2d
+  real(DP) :: q2d_s2
   complex(DP), allocatable :: z(:,:)
   real(DP) :: amass(ntypx), amass_(ntypx), eps0(3,3), qeq, inveps(3,3), a0, omega, &
        at(3,3), bg(3,3), q(3), q_(3), buffer
@@ -160,7 +166,8 @@ program frohlich
   logical, allocatable :: mask(:)
   integer :: location(1), nu, nv
   namelist /input/ amass, asr, axis, fildyn, filout, filmol, filxsf, &
-                   fileig, lperm, lplasma, q, loto_2d, lfroh, nmesh
+                   fileig, lperm, lplasma, q, loto_2d, lfroh, nmesh, &
+                   lfroh_2d, q2d_s2
   INTRINSIC sin, cos
   !
   ! Pass 1 (below) diagonalizes all angular samples with OpenMP; pass 2
@@ -185,6 +192,8 @@ program frohlich
   lplasma=.false.
   lfroh=.false.
   loto_2d=.false.
+  lfroh_2d=.false.
+  q2d_s2=0.0d0
   nmesh = 11
   !
   IF (ionode) read (5,input, iostat=ios)
@@ -256,7 +265,10 @@ program frohlich
      gamma_ = ( abs( q_(1)**2+q_(2)**2+q_(3)**2 ) < 1.0d-8 )
      gamma  = ( abs( q (1)**2+q (2)**2+q (3)**2 ) < 1.0d-8 )
      !
-     IF (gamma_ .and. lfroh .and. gamma) THEN
+     IF (gamma_ .and. lfroh .and. gamma .and. lfroh_2d) THEN
+        CALL write_q2d_table(nat, ntyp, amass, ityp, dyn, tau, zstar, &
+             eps0, at, bg, omega, a0, fildyn, q2d_s2)
+     ELSE IF (gamma_ .and. lfroh .and. gamma) THEN
         ALLOCATE (q2gl2_theta_phi(3*nat,nmesh,nmesh) )
         ALLOCATE (w_theta_phi(3*nat,nmesh,nmesh) )
         ALLOCATE (q2gl2_dir(3*nat,nmesh,nmesh) )
@@ -531,6 +543,180 @@ program frohlich
   !
 end program frohlich
 !
+!----------------------------------------------------------------------
+! write_q2d_table: write the 2D polar (Q2D) mode table of Deng et al.,
+! arXiv:2010.02437, for the long-wavelength limit q_parallel -> 0.
+!
+! The table contains:
+!   - slab area A and effective thickness c = Omega/A in Angstrom;
+!   - the in-plane 2D polarizability alpha_2D = c*(eps_inf - 1)/(4*pi)
+!     in Angstrom (Cartesian 3x3, projected to the slab plane);
+!   - mode frequency and q->0 dipolar strengths |g_Q2D|^2 (eV^2) for the
+!     in-plane (average over q_hat) and out-of-plane (S=1) mode effective
+!     charges.  s2 is the user-selected out-of-plane overlap factor S^2
+!     (default 0; a full wavefunction S table can set it later).
+!
+! This is intentionally a separate file from the 3D .froh/.froh.qdir
+! records.  The legacy .froh record is written with zero 3D coupling so
+! that tau.epic.x does not add a 3D Frohlich rate on top of a Q2D run.
+!----------------------------------------------------------------------
+subroutine write_q2d_table(nat, ntyp, amass, ityp, dyn, tau, zstar, &
+     eps0, at, bg, omega, a0, fildyn, q2d_s2)
+  use kinds, only : dp
+  use constants, only : pi, tpi, fpi, e2, eps8, amu_ry, ry_to_cmm1, &
+                        rytoev, bohr_radius_angs
+  use rigid, only : dyndiag
+  implicit none
+  integer, intent(in) :: nat, ntyp, ityp(nat)
+  real(dp), intent(in) :: amass(ntyp), tau(3,nat), zstar(3,3,nat)
+  real(dp), intent(in) :: eps0(3,3), at(3,3), bg(3,3), omega, a0, q2d_s2
+  complex(dp), intent(in) :: dyn(3,3,nat,nat)
+  character(len=256), intent(in) :: fildyn
+  integer :: i, j, k, ia, imode, na, nmodes, loc
+  real(dp) :: a1(3), a2(3), a3(3), avec(3), nhat(3), pmat(3,3)
+  real(dp) :: a_norm, area_bohr2, c_bohr, eps_plane(3,3), alpha2d(3,3)
+  real(dp) :: alpha_ang(3,3), c_ang, area_ang2, w2n, w2mode
+  real(dp) :: meffc(3), m_norm, m2, m_plane2, factor, q2d_in, q2d_out
+  real(dp) :: freq_cm, eps_avg
+  real(dp), allocatable :: w2(:), w2s(:), c2in(:), c2out(:), meffcs(:,:)
+  complex(dp), allocatable :: z(:,:)
+  integer, allocatable :: order(:)
+  logical :: uses(3*nat)
+  real(dp), external :: ddot
+
+  nmodes = 3*nat
+  allocate(w2(nmodes), w2s(nmodes), c2in(nmodes), c2out(nmodes), &
+           meffcs(3,nmodes), order(nmodes), z(nmodes,nmodes))
+  call dyndiag(nat, ntyp, amass, ityp, dyn, w2, z)
+
+  ! Slab geometry: the first two lattice vectors define the layer plane.
+  a1 = at(:,1) * a0
+  a2 = at(:,2) * a0
+  a3 = at(:,3) * a0
+  avec = (/ a1(2)*a2(3)-a1(3)*a2(2), &
+            a1(3)*a2(1)-a1(1)*a2(3), &
+            a1(1)*a2(2)-a1(2)*a2(1) /)
+  a_norm = sqrt(dot_product(avec,avec))
+  if (a_norm <= 1.0d-8) then
+    write(0,'("Q2D: degenerate in-plane cell vectors; cannot form slab area")')
+    stop 1
+  end if
+  nhat = avec / a_norm
+  area_bohr2 = a_norm
+  c_bohr = omega / area_bohr2
+  if (c_bohr <= 1.0d-8) then
+    c_bohr = abs(dot_product(a3, nhat))
+  end if
+  if (c_bohr <= 1.0d-8) then
+    write(0,'("Q2D: zero slab height; check at/omega in dynamical matrix file")')
+    stop 1
+  end if
+  do i = 1, 3
+    do j = 1, 3
+      pmat(i,j) = -nhat(i)*nhat(j)
+    end do
+    pmat(i,i) = pmat(i,i) + 1.0d0
+  end do
+  eps_plane = matmul(pmat, matmul(eps0, pmat))
+  alpha2d = (c_bohr/(4.0d0*pi)) * (eps_plane - pmat)
+  alpha_ang = alpha2d * bohr_radius_angs
+  c_ang = c_bohr * bohr_radius_angs
+  area_ang2 = area_bohr2 * bohr_radius_angs**2
+
+  do imode = 1, nmodes
+    meffc = 0.0d0
+    do i = 1, 3
+      do ia = 1, nat
+        do j = 1, 3
+          meffc(i) = meffc(i) + zstar(i,j,ia) * &
+               real(z(3*(ia-1)+j, imode), dp) * sqrt(AMU_RY)
+        end do
+      end do
+    end do
+    m_norm = dot_product(meffc, nhat)
+    m2 = dot_product(meffc, meffc)
+    m_plane2 = max(0.0d0, m2 - m_norm*m_norm)
+    if (w2(imode) > eps8) then
+      factor = (tpi*e2/area_bohr2)**2 / AMU_RY / 2.0d0 / &
+               sqrt(w2(imode)) * RYTOEV**2
+      q2d_in = factor * 0.5d0 * m_plane2
+      q2d_out = factor * m_norm**2
+    else
+      q2d_in = 0.0d0
+      q2d_out = 0.0d0
+    end if
+    ! The table is written in ascending frequency order; this matches the
+    ! q=0 dynamical-matrix mode order used by ph.x/epa.k.
+    w2s(imode) = w2(imode)
+    c2in(imode) = q2d_in
+    c2out(imode) = q2d_out
+    meffcs(:,imode) = meffc
+    order(imode) = imode
+  end do
+  uses = .false.
+  do na = 1, nmodes
+    loc = 0
+    w2n = huge(1.0d0)
+    do imode = 1, nmodes
+      if (.not. uses(imode)) then
+        if (w2s(imode) < w2n) then
+          w2n = w2s(imode)
+          loc = imode
+        end if
+      end if
+    end do
+    if (loc == 0) exit
+    uses(loc) = .true.
+    order(na) = loc
+  end do
+
+  eps_avg = 0.5d0 * (eps_plane(1,1) + eps_plane(2,2) + eps_plane(3,3))
+  if (eps_avg <= 1.0d0) eps_avg = 1.0d0
+  open(20, file=trim(fildyn)//'.froh', status='replace', form='formatted')
+  write(20,'("# mode    freq             |q|^2|g^l|^2           rate")')
+  write(20,'("#        [cm^-1]          [eV^2 Ang^{-2}]         THz")')
+  do na = 1, nmodes
+    imode = order(na)
+    w2mode = w2s(imode)
+    if (w2mode > eps8) then
+      freq_cm = sqrt(w2mode) * RY_TO_CMM1
+    else
+      freq_cm = 0.0d0
+    end if
+    write(20,'(i5,f14.6,2e22.10)') na, freq_cm, 0.0d0, 0.0d0
+  end do
+  write(20,'(a)') 'eps_r'
+  write(20,'(f14.6)') eps_avg
+  close(20)
+
+  open(21, file=trim(fildyn)//'.froh.q2d', status='replace', form='formatted')
+  write(21,'(a)') '# EPIC STAR frohlich q2d v1'
+  write(21,'(i8,2f18.8)') nmodes, area_ang2, c_ang
+  do i = 1, 3
+    write(21,'(3f18.8)') (alpha_ang(i,j), j=1,3)
+  end do
+  do na = 1, nmodes
+    imode = order(na)
+    w2mode = w2s(imode)
+    if (w2mode > eps8) then
+      freq_cm = sqrt(w2mode) * RY_TO_CMM1
+    else
+      freq_cm = 0.0d0
+    end if
+    write(21,'(4f18.8)') freq_cm, c2in(imode), c2out(imode), q2d_s2
+  end do
+  close(21)
+
+  write(6,'(/5x,a)') 'Q2D polar table written: '//trim(fildyn)//'.froh.q2d'
+  write(6,'(5x,a,f14.6,a,f14.6,a,f14.6)') 'area = ', area_ang2, &
+       ' Ang^2, c = ', c_ang, ' Ang, eps_plane(avg) = ', eps_avg
+  write(6,'(5x,a,f14.6,a)') 'alpha2D trace = ', alpha_ang(1,1)+alpha_ang(2,2)+alpha_ang(3,3), ' Ang'
+  if (abs(q2d_s2) <= 1.0d-12) then
+    write(6,'(5x,a)') 'Q2D out-of-plane S contribution is disabled (q2d_s2=0); set q2d_s2 or a wavefunction S table for a quantitative out-of-plane model'
+  end if
+  deallocate(w2, w2s, c2in, c2out, meffcs, order, z)
+end subroutine write_q2d_table
+
 !----------------------------------------------------------------------
 ! polar_mode_vertex_samp: compute the mode-resolved long-range Frohlich
 ! vertex |q|^2 |g^L|^2 using mode effective charges and the angularly

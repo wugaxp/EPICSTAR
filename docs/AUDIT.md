@@ -662,10 +662,13 @@ record:
   `<prefix>.epic.qdir` files and averages the analytic Frohlich rate over the
   directional frequencies/couplings; otherwise it retains the legacy
   spherical path.  The same effective-mass formula is used per direction;
-  anisotropic band masses remain explicit future work.  The 3D `.froh`
-  path is also not a 2D Q2D model: the inherited `loto_2d` flag does not
-  activate arXiv:2010.02437's 2D Keldysh/out-of-plane-dipole formalism
-  (which needs wavefunction `M/S` matrix elements); see
+  anisotropic band masses remain explicit future work.  An opt-in
+  long-wavelength Q2D path (`frohlich.x lfroh_2d=.true.` -> `.froh.q2d`;
+  `epic.in` line 10) now adds the q→0 dipolar term with
+  \(\alpha^{2D}=c(\epsilon^{\infty}-1)/(4\pi)\) and mode effective
+  charges; `q2d_s2` is the out-of-plane `S^2` hook.  The current path uses
+  q=0 Gamma modes and does not yet implement band-resolved wavefunction
+  `M/S` overlaps or a full q-resolved 2D Keldysh scattering kernel; see
   `docs/VALIDATION_AND_ROADMAP.md` §5.
 
 Validation performed:

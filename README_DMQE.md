@@ -154,6 +154,14 @@ the condensed sequence is:
    `epic.x` performs the direction-resolved long-range subtraction and
    writes `prefix.epic.qdir`.  Without line 9 the legacy spherical
    `epic.invq2` path is unchanged.
+   An optional **10th line** of `epic.in` names a Q2D table
+   (`prefix.dyn1.froh.q2d`) produced by `frohlich.x` in `lfroh_2d=.true.`
+   mode.  `epic.x` adds the q→0 Q2D term to `g2`; `tau.epic.x` then skips
+   the analytic 3D Fröhlich rate.  The Q2D table contains
+   \(\alpha^{2D}=c(\epsilon^{\infty}-1)/(4\pi)\) and in-plane/out-of-plane
+   mode strengths; `q2d_s2` (default 0) is the out-of-plane `S^2` hook.  This is
+   a long-wavelength completion, not a full q-resolved 2D Keldysh/M/S model;
+   see `docs/VALIDATION_AND_ROADMAP.md` §5.
 8. **`tau.epic.x`:** use the normal input. Line 2 is the spin degeneracy
    (`2` scalar; `1` LSDA or noncollinear/SOC). Line 5 is `nmu [n_carrier]`
    where the optional carrier density is signed (positive n-type, negative

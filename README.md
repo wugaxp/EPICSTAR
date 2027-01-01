@@ -191,6 +191,8 @@ are:
 | Option | Description |
 |---|---|
 | `lfroh` | `.true.` to compute the Frohlich interaction strength; `.false.` makes `frohlich.x` behave like `dynmat.x` |
+| `lfroh_2d` | `.true.` to write the opt-in Q2D table `fildyn.froh.q2d` (q→0 long-wavelength path) and a zero-3D `.froh` companion |
+| `q2d_s2` | scalar out-of-plane Q2D `S^2` factor used in `lfroh_2d` mode (default `0.0`) |
 | `nmesh` | number of angular sampling points for the spherical average of the Frohlich interaction strength; forced to an odd value internally |
 
 For Si/SiGe (nonpolar) no `.froh` file is needed. For polar materials,
@@ -213,13 +215,24 @@ legacy spherical path is preserved byte-for-byte in behavior.
 
 The qdir path still evaluates the Fröhlich rate with the existing
 isotropic effective-mass formula per direction; full anisotropic band
-effective masses are not yet included.  The current Frohlich path is a 3D
-model: the `loto_2d` namelist flag does **not** activate the 2D dipolar EPI
-formalism of Deng–Wu et al., arXiv:2010.02437.  The 2D Q2D model requires
-\(\alpha^{2D}=c(\epsilon^\infty-1)/(4\pi)\), the out-of-plane
-`S_{\kappa mn}` wavefunction term, and a separate Keldysh-screened kernel;
-see `docs/VALIDATION_AND_ROADMAP.md` §5 for the detailed compatibility
-analysis and staged implementation plan.
+effective masses are not yet included.  For 2D polar materials,
+`frohlich.x` now has an opt-in **Q2D long-wavelength mode** (`lfroh_2d=.true.`,
+with `loto_2d=.true.` recommended).  It writes `prefix.dyn1.froh.q2d` with
+the slab area/effective thickness, the in-plane Cartesian
+\(\alpha^{2D}=c(\epsilon^{\infty}-1)/(4\pi)\), and mode-resolved in-plane
+/ out-of-plane Q2D strengths.  The companion `prefix.dyn1.froh` is written
+with zero 3D coupling so that `tau.epic.x` does not add a 3D Fröhlich rate.
+Pass the Q2D filename as an optional **10th line** of `epic.in`; `epic.x`
+adds the long-wavelength q→0 Q2D contribution to `g2` using the existing
+band-overlap weights.  The optional `q2d_s2` namelist value multiplies the
+out-of-plane (`S^2`) term (default `0.0`; set it from a wavefunction
+\(S_{\kappa mn}\) calculation for a quantitative out-of-plane model).
+This is a long-wavelength completion, not a replacement for the full
+q-resolved Q2D formalism: `tau.epic.x` does not yet evaluate the 2D
+Keldysh scattering integral separately, and `frohlich.x` uses the q=0
+dynamical-matrix modes (TO eigenvectors) rather than a full 2D LO-TO
+branch.  See `docs/VALIDATION_AND_ROADMAP.md` §5 for the equations,
+validation and remaining boundaries.
 
 #### `tau.epic.x`
 

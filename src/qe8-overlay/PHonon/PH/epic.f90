@@ -26,6 +26,11 @@
 !      the long-range subtraction uses the direction-dependent vertex and
 !      writes prefix.epic.qdir; otherwise the legacy spherical invq2 path is
 !      used.  The line may be omitted or blank.
+!  10. optional Q2D table (prefix.dyn1.froh.q2d, format 'EPIC STAR frohlich
+!      q2d v1').  When present, the q=0 long-wavelength Q2D dipolar
+!      contribution is added to g2 using the existing band-overlap weights;
+!      Gaussian mode only.  The .froh companion is expected to have zero 3D
+!      coupling (frohlich.x lfroh_2d=.true.).
 !
 ! External eigenvalue file format (used for mixed-functional workflows such
 ! as PBE DFPT + r2SCAN bands):
@@ -408,11 +413,11 @@ program epic
       gtmp2, sigma2, sigmap2, alat, volume, tpiba, invq2, el_ph_lr, tmp, dEmax,&
       sigmap_sqrttpi_m1, vtmp1
   integer :: nwin_old, nmodes_old, kkmin, kkmax
-  logical :: overhw, use_ext_eig, use_qdir
+  logical :: overhw, use_ext_eig, use_qdir, use_q2d
   integer :: ios, nk_ext, nbnd_ext, ik_ext
   integer :: ext_nbucket
   integer, allocatable :: ext_head(:), ext_next(:)
-  character(len=256) :: fni, prefix, job, fmt, eigfile, qdirfile, dummyc
+  character(len=256) :: fni, prefix, job, fmt, eigfile, qdirfile, q2dfile, dummyc
   character(len=32) :: s1, s2, s3, s4, s5
   character(len=64) :: env_buf
   real(dp) :: dx
@@ -430,9 +435,11 @@ program epic
   integer :: nrec_file, qrec_base
   real(dp) :: eb_g, half_g
   integer :: jlo_g, jhi_g
-  integer :: nqdir, nmodes_qdir, iqdir, idir_q
+  integer :: nqdir, nmodes_qdir, nmodes_q2d, iqdir, idir_q
   real(dp) :: qdir_qx, qdir_qy, qdir_qz, qdir_ww, qdir_tt, qdir_pp, qdir_fr, qdir_cc
   real(dp) :: qhat_q(3), normq, qdot, best_qdot
+  real(dp) :: q2d_area_ang2, q2d_c_ang, q2d_freq, q2d_alpha(3,3)
+  real(dp), allocatable :: q2d_c2_in(:), q2d_c2_out(:), q2d_s2(:), q2d_weight(:)
   integer :: gpu_status
   integer :: ws_max_pairs
   logical :: ws_gpu_created
@@ -443,6 +450,7 @@ program epic
   real(dp), allocatable :: gavg(:,:,:,:)
   real(dp), allocatable :: qdir_qhat(:,:), qdir_c2(:,:), qdir_w(:), lr_q_weight(:)
   real(dp), allocatable :: gavg_lr(:,:,:,:)
+  real(dp), allocatable :: gavg_q2d(:,:,:,:)
   real(dp), allocatable :: F(:,:)
   real(dp), allocatable :: degrid(:,:,:)
   real(dp), allocatable :: v1(:,:,:,:)
@@ -540,6 +548,9 @@ program epic
     qdirfile = ' '
     read(5, '(a)', iostat=ios) qdirfile
     if (ios /= 0) qdirfile = ' '
+    q2dfile = ' '
+    read(5, '(a)', iostat=ios) q2dfile
+    if (ios /= 0) q2dfile = ' '
   end if
 #ifdef __MPI
   if (mpi_size > 1) then
@@ -562,6 +573,8 @@ program epic
     call MPI_BCAST(integ_method, len(integ_method), MPI_CHARACTER, 0, &
         MPI_COMM_WORLD, mpi_ierr)
     call MPI_BCAST(qdirfile, len(qdirfile), MPI_CHARACTER, 0, &
+        MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(q2dfile, len(q2dfile), MPI_CHARACTER, 0, &
         MPI_COMM_WORLD, mpi_ierr)
   end if
 #endif
@@ -729,6 +742,40 @@ program epic
           trim(qdirfile), nqdir
     end if
   end if
+  use_q2d = .false.
+  if (len_trim(q2dfile) > 0) then
+    open(105, file=trim(q2dfile), status='old', form='formatted', iostat=ios)
+    if (ios /= 0) then
+      write(0, '("cannot open q2d Frohlich table: ", a)') trim(q2dfile)
+      stop 1
+    end if
+    read(105, '(a)') dummyc
+    read(105, *, iostat=ios) nmodes_q2d, q2d_area_ang2, q2d_c_ang
+    if (ios /= 0 .or. nmodes_q2d /= nmodes .or. q2d_area_ang2 <= 0.0_dp) then
+      write(0, '("invalid q2d Frohlich table: nmodes = ",i0," area = ",es12.4)') &
+          nmodes_q2d, q2d_area_ang2
+      stop 1
+    end if
+    do ii = 1, 3
+      read(105, *) q2d_alpha(ii, 1:3)
+    end do
+    allocate(q2d_c2_in(nmodes), q2d_c2_out(nmodes), q2d_s2(nmodes), &
+             q2d_weight(nmodes))
+    do nu = 1, nmodes
+      read(105, *) q2d_freq, q2d_c2_in(nu), q2d_c2_out(nu), q2d_s2(nu)
+    end do
+    close(105)
+    use_q2d = .true.
+    q2d_weight = 0.0_dp
+    if (use_tetra) then
+      write(0, '("q2d Frohlich correction is currently implemented only in Gaussian mode")')
+      stop 1
+    end if
+    if (mpi_rank == 0) then
+      write(6, '("    q2d Frohlich table: ", a, ", area = ", f12.6, " Ang^2")') &
+          trim(q2dfile), q2d_area_ang2
+    end if
+  end if
   if (use_ext_eig) then
     call read_external_eig(trim(eigfile), xk_ext, et_ext, nk_ext, nbnd_ext)
     if (nbnd_ext < nbnd) then
@@ -777,6 +824,7 @@ program epic
   allocate( gavg(nmodes, 2*ndemax-1, nemax, nwin))
   allocate(   v1(nmodes, 2*ndemax-1, nemax, nwin))
   allocate(gavg_lr(nmodes,2*ndemax-1, nemax, nwin))
+  if (use_q2d) allocate(gavg_q2d(nmodes,2*ndemax-1, nemax, nwin))
   allocate(    F(2*ndemax-1, nwin))
   allocate( egrid(nemax+ndemax, nwin,1))
   allocate(degrid(2*ndemax-1, nwin,1))
@@ -821,6 +869,7 @@ program epic
   sigmap_sqrttpi_m1 = 1.d0 * gtmp2 / sqrt(tpi)
   gavg = 0.0d0
   gavg_lr = 0.0d0
+  if (use_q2d) gavg_q2d = 0.0d0
   F = 0.0d0
   ! evaluate g^2 distribution
   v1 = 0.d0
@@ -854,6 +903,14 @@ program epic
     xq(:) = x_q(:, iq)
     invq2 = tpiba*tpiba*(xq(1)*xq(1)+xq(2)*xq(2)+xq(3)*xq(3))
     if (invq2 > eps8) invq2 = bohr_radius_angs*bohr_radius_angs / invq2
+    if (use_q2d) then
+      q2d_weight = 0.0_dp
+      if (sqrt(dot_product(xq,xq)) <= 1.0d-8) then
+        do nu = 1, nmodes
+          q2d_weight(nu) = q2d_c2_in(nu) + q2d_s2(nu) * q2d_c2_out(nu)
+        end do
+      end if
+    end if
     if (use_qdir) then
       lr_q_weight = 1.0_dp
       normq = sqrt(dot_product(xq, xq))
@@ -1205,6 +1262,11 @@ program epic
     nreduce = size(gavg_lr)
     call MPI_ALLREDUCE(MPI_IN_PLACE, gavg_lr, nreduce, MPI_DOUBLE_PRECISION, &
         MPI_SUM, MPI_COMM_WORLD, mpi_ierr)
+    if (use_q2d) then
+      nreduce = size(gavg_q2d)
+      call MPI_ALLREDUCE(MPI_IN_PLACE, gavg_q2d, nreduce, MPI_DOUBLE_PRECISION, &
+          MPI_SUM, MPI_COMM_WORLD, mpi_ierr)
+    end if
     nreduce = size(v1)
     call MPI_ALLREDUCE(MPI_IN_PLACE, v1, nreduce, MPI_DOUBLE_PRECISION, &
         MPI_SUM, MPI_COMM_WORLD, mpi_ierr)
@@ -1240,6 +1302,20 @@ program epic
           do kk = 1, 2*ndemax-1
             do nu = 1, nmodes
               gavg(nu, kk, jj, ii) = gavg(nu, kk, jj, ii) - gavg_lr(nu, kk, jj, ii)
+            enddo
+          enddo
+        enddo
+      enddo
+    endif
+    if (use_q2d) then
+      do ii = 1, nwin
+        do jj = 1, nemax
+          do kk = 1, 2*ndemax-1
+            do nu = 1, nmodes
+              if (v1(nu, kk, jj, ii) > 0.d0) then
+                gavg(nu, kk, jj, ii) = gavg(nu, kk, jj, ii) + &
+                    gavg_q2d(nu, kk, jj, ii) / v1(nu, kk, jj, ii)
+              end if
             enddo
           enddo
         enddo
@@ -1329,6 +1405,8 @@ program epic
   deallocate(rtau)
   deallocate(u)
   deallocate(el_ph_sum)
+  if (allocated(gavg_q2d)) deallocate(gavg_q2d)
+  if (allocated(q2d_c2_in)) deallocate(q2d_c2_in, q2d_c2_out, q2d_s2, q2d_weight)
   if (allocated(lgamma_iq)) deallocate(lgamma_iq)
   if (allocated(tetra)) deallocate(tetra)
   if (allocated(wlsm)) deallocate(wlsm)
@@ -1695,6 +1773,13 @@ contains
               gavg_lr(ll, kk, jj_glob, ii_win) = &
                   gavg_lr(ll, kk, jj_glob, ii_win) + &
                   el_ph_lr_l * invq2 * gauss_ep(ll, kk, 1, 1, 1) * invw(ll) * lr_q_weight(ll)
+              if (use_q2d) then
+                if (q2d_weight(ll) > 0.0_dp) then
+                  gavg_q2d(ll, kk, jj_glob, ii_win) = &
+                      gavg_q2d(ll, kk, jj_glob, ii_win) + &
+                      el_ph_lr_l * q2d_weight(ll) * gauss_ep(ll, kk, 1, 1, 1) * invw(ll)
+                end if
+              end if
             end if
           end do
         end do

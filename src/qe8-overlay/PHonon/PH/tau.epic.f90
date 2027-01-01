@@ -161,7 +161,7 @@
 
     logical                                 :: crta, epic
     logical                                 :: lfroh,thomasfermi, impurity, fixed_imp, fixed_n
-    logical                                 :: qdir_mode, qdir_file_exists, qdir_marker
+    logical                                 :: qdir_mode, qdir_file_exists, qdir_marker, q2d_file_exists
     logical                                 :: alloy, neutral, alloy_table_mode, strain_given
     logical                                 :: alloy_line_ok, alloy_constant, alloy_sige
     logical                                 :: has_energyso, has_energy
@@ -869,11 +869,16 @@
       qdir_file = trim(frohname)//'.qdir'
       inquire(file=qdir_file, exist=qdir_file_exists)
       inquire(file=trim(prefix)//'epic.qdir', exist=qdir_marker)
+      inquire(file=trim(frohname)//'.q2d', exist=q2d_file_exists)
+      ! A q2d table is consumed by epic.x (the long-wavelength Q2D term is
+      ! already added to .epic.g2); the .froh record written by frohlich.x
+      ! in lfroh_2d mode has zero 3D c2, so no extra analytic rate is added.
+      if (q2d_file_exists) qdir_mode = .false.
       if (qdir_marker .and. .not. qdir_file_exists) then
          write(0,*) 'epic.x used qdir subtraction but table is missing: ', trim(qdir_file)
          stop 1
       end if
-      if (qdir_file_exists .and. qdir_marker) then
+      if (qdir_file_exists .and. qdir_marker .and. .not. q2d_file_exists) then
          qdir_mode = .true.
          open(file_unit,file=qdir_file,form='formatted',status='old',iostat=io)
          if (io /= 0) stop 'cannot open .froh.qdir table'
@@ -961,6 +966,7 @@
          qdir_c2(:,1) = c2froh
          qdir_w(1) = 1.0d0
       end if
+      if (q2d_file_exists) write(6,*) 'q2d table detected: Q2D correction is already in epic.g2; no analytic 3D Frohlich rate added'
     end if
     write(6,*) "DOS and epic read. Now proceed to calculation"
 

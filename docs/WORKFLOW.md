@@ -175,13 +175,24 @@ This creates `prefix.dyn1.froh` (legacy spherical average) and
 `|q|^2|g^L|^2` on the `nmesh` Simpson grid).  Si/SiGe is nonpolar; omit this
 step and leave the `.froh` filename blank in `tau.epic.x` input.
 
-**2D polar materials:** the current path is 3D.  The `loto_2d` namelist flag
-does not implement the Q2D dipolar formalism of Deng–Wu et al.
-(arXiv:2010.02437), which needs the 2D polarizability
-\(\alpha^{2D}=c(\epsilon^\infty-1)/(4\pi)\), the out-of-plane
-\(S_{\kappa mn}\) wavefunction matrix elements, and a Keldysh-screened
-2D kernel.  See `VALIDATION_AND_ROADMAP.md` §5; do not use the 3D `.froh`
-record as a quantitative 2D polar model.
+**2D polar materials (opt-in Q2D long-wavelength path):**
+
+```text
+&input fildyn='MoS2.dyn1', asr='crystal', lfroh=.true.,
+       lfroh_2d=.true., loto_2d=.true., q2d_s2=0.0/
+```
+
+`frohlich.x` writes `prefix.dyn1.froh.q2d` with the slab area, effective
+thickness, in-plane \(\alpha^{2D}=c(\epsilon^{\infty}-1)/(4\pi)\) and
+mode-resolved in-plane/out-of-plane Q2D strengths; the companion
+`prefix.dyn1.froh` has zero 3D coupling.  Append the `.froh.q2d` filename as
+the optional **10th line** of `epic.in`; `epic.x` adds the q→0 Q2D contribution
+to `g2` using the existing band-overlap weights, and `tau.epic.x` detects the
+`.q2d` file so it does not add a 3D Fröhlich rate.  `q2d_s2` is the
+out-of-plane `S^2` factor (default 0).  This is a q→0 long-wavelength
+completion using the q=0 Gamma modes; band-resolved wavefunction `M/S`
+overlaps and a q-resolved 2D Keldysh scattering kernel remain open (see
+`VALIDATION_AND_ROADMAP.md` §5).
 
 ### Step 3 - SCF with empty bands
 

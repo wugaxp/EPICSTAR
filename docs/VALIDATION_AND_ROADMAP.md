@@ -259,10 +259,18 @@ the existing `loto_2d` namelist flag**:
    wavefunction \(z\)-moments or the \(M/S\) overlaps.  EPIC STAR therefore
    cannot obtain the out-of-plane term from its existing files alone.
 
-### 5.3 Recommended implementation route (preserve no-Wannier)
+### 5.3 Implemented Q2D path and remaining route
 
-A staged implementation can use the paper's equations without adopting
-Wannier interpolation for the whole transport calculation:
+The first working stage has now been implemented without Wannier
+interpolation: `frohlich.x` with `lfroh_2d=.true.` computes the slab area
+\(A\) and effective thickness \(c=\Omega/A\), writes the Cartesian
+in-plane \(\alpha^{2D}=c(\epsilon^\infty-I)/(4\pi)\) and mode-resolved
+q→0 in-plane/out-of-plane Q2D strengths to `prefix.dyn1.froh.q2d`, and writes
+a zero-3D-coupling `.froh` companion.  `epic.x` accepts the optional Q2D file
+as line 10 and adds the q→0 dipolar contribution to `g2` through the existing
+band-overlap weights; `tau.epic.x` detects the `.q2d` table and suppresses the
+analytic 3D rate.  `q2d_s2` is the current out-of-plane `S^2` hook (default
+0).  The full q-resolved/wavefunction stage remains:
 
 1. **2D polar input/table (`frohlich.x`).** Add an explicit opt-in 2D mode
    (e.g. `lfroh_2d`/`dipole_2d`) that reads the slab height \(c\), in-plane
@@ -292,13 +300,38 @@ Wannier interpolation for the whole transport calculation:
    and compare with EPW/Wannier results and DFPT.  Also verify that a 3D
    bulk limit recovers the existing 3D path.
 
-### 5.4 Practical boundary
+### 5.4 Practical boundary of the current implementation
 
-An in-plane-only Q2D screening toy mode (set \(M_{mn}\approx\delta_{mn}\),
-drop \(S\)) could be added quickly for a rough 2D LO estimate, but it would
-not be the full paper model and would miss the out-of-plane dipoles that the
-paper shows can dominate.  It should not be presented as a quantitative Q2D
-implementation.  The full out-of-plane Q2D path requires the wavefunction
-\(M/S\) data described above; until that is implemented, EPIC STAR's 3D
-`frohlich`/`qdir` path remains restricted to 3D (or thick-slab) polar
-materials and the 2D dipolar roadmap item remains explicitly open.
+The present `lfroh_2d`/`.froh.q2d` path is a **q→0 long-wavelength
+completion** using the q=0 Gamma dynamical-matrix modes (TO eigenvectors)
+and the existing band-overlap (`M≈δ`) approximation.  It includes the
+in-plane \(\alpha^{2D}\) screening only at q=0 (the denominator is 1) and
+has a scalar `q2d_s2` hook for the out-of-plane term; it does **not** yet
+compute band-resolved \(M_{\kappa mn}\)/\(S_{\kappa mn}\) overlaps from
+QE wavefunctions, does not evaluate a dense q-resolved 2D Keldysh kernel in
+`tau.epic.x`, and does not replace the full q-grid DFPT values.  It must
+therefore be reported as a long-wavelength Q2D completion, not as a
+quantitative reproduction of the paper's MoS2/graphane mobility curves.
+The remaining work is exactly stages 2 and 4 above: direct QE-wavefunction
+\(M/S\) (or an equivalent no-Wannier coarse-grid overlap), followed by a
+q-resolved 2D scattering kernel and vacuum-height/Coulomb-truncation
+convergence tests.
+
+### 5.5 Local validation of the Q2D path
+
+| Check | Result |
+|---|---|
+| `scripts/validate_q2d.py --self-test` | PASS (format, geometry, symmetry, positive/negative rejection) |
+| `frohlich.x` on `GaAs.dyn1` with `lfroh_2d=.true., nmesh=11` | writes `.froh.q2d`; `area=13.337874 Ang^2`, `c=3.204294 Ang`, `alpha2D trace=6.549174 Ang`; `.froh` has zero 3D `c2` |
+| `scripts/validate_q2d.py GaAs.dyn1.froh.q2d --froh GaAs.dyn1.froh` | PASS, including mode-count and zero-3D-companion invariants |
+| `epic.x` baseline on `epicstar_smoke/si.epa.k` (Gaussian, GPU contract off) | exit 0; legacy output unchanged in format |
+| `epic.x` with a Q2D table on the same `epa.k` | exit 0; q2d read and `g2` changed as expected; baseline separated |
+| `epic.x` MPI (`mpirun -np 2`) with Q2D table | exit 0; q2d reduction path completes |
+| `tau.epic.x` with `<frohname>.q2d` and matching production transport files | exit 0; prints `q2d table detected: Q2D correction is already in epic.g2; no analytic 3D Frohlich rate added` |
+| `scripts/run_validation_suite.py --tool-dir /home/wug/QE-dm/bin` | PASS 5, FAIL 0, SKIP 7 (data-dependent validators) |
+
+The GaAs benchmark is used only as a structural/format regression for the
+local Frohlich driver; it is a 3D test crystal, not a 2D Q2D benchmark.  The
+real 2D validation against MoS2/graphane and EPW/Wannier remains pending
+because those materials' wavefunctions/DFPT data and external code outputs
+are not in this local tree.  This distinction is intentional.
