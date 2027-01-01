@@ -429,6 +429,56 @@ Several things in this input changed or are easy to overlook:
  $QE_BIN/tau.epic.x < tau.in > tau.out 2> tau.err
  ```
 
+ ### Direct Onsager spectra (optional, no BoltzTraP)
+
+For cases where the BoltzTraP curvature/velocity interpolation path is not
+available or must be cross-checked, `qe2boltz-epic.py --onsager` writes a
+direct spectral set from the same dense NSCF eigenvalues. Run it **after
+Step 8** because the energy grid is read from `PREFIX.epic.g2`:
+
+```bash
+python qe2boltz-epic.py PREFIX nscf.out --onsager \
+    --epic-g2 PREFIX.epic.g2 --onsager-refine 3 --onsager-dir .
+```
+
+It writes:
+
+- `PREFIX.onsager.transdos` - direct density of states (states/Ry/spin),
+- `PREFIX.onsager.sigxx` - direct velocity-tensor DOS (`v_i v_j` weighted),
+- `PREFIX.onsager.m_eff` - energy-bin scalar effective mass (m_e).
+
+`tau.epic.x` automatically selects these files when `PREFIX.onsager.sigxx`
+exists in its run directory; otherwise it keeps the legacy BoltzTraP
+`PREFIX.transdos`/`PREFIX.sigxx`/`PREFIX.curv` path unchanged. The direct
+route:
+
+- expands the irreducible QE k list over its crystal symmetries and time
+  reversal onto a uniform full mesh;
+- uses periodic Fourier zero-padding (`--onsager-refine`, default 3) to
+  evaluate smooth central-difference velocities and curvature without
+  Wannier projection or a BoltzTraP call;
+- uses the Rydberg atomic velocity convention and the same energy-grid
+  normalization as the BoltzTraP `sigxx` path.
+
+Requirements and limits:
+
+- NSCF k points must form a complete uniform mesh (bands/path outputs are
+  rejected); not implemented for collinear LSDA (two spin channels).
+- Direct m_eff is an energy-bin scalar approximation; the legacy `curv`
+  tensor remains the default for polar/impurity production until the direct
+  mass is converged.
+- The direct carrier density above a band edge is more sensitive to the
+  interpolation than BoltzTraP's `lpfac` Fourier grid. In the Si benchmark
+  (24^3 NSCF, fixed carrier density 1e23 m^-3, intrinsic e-ph) direct
+  mobility is 0.1481 m^2/Vs vs 0.1571 for BoltzTraP (-5.7 %);
+  common-window spectral integrals agree to 1.9 % (DOS) and 0.05 %
+  (`sigxx`). At fixed chemical potential 6.5 eV the carrier density differs
+  by a factor 1.62 because it is dominated by the band-edge tail.
+- `scripts/validate_onsager_direct.py` checks grid/format, positivity,
+  symmetry, and integrated DOS/`sigxx` against legacy files. No AMSET or
+  Phoebe run is implied by this check; QE/BoltzTraP and the direct route
+  are the two cross-validated paths.
+
 ### M-A/F alloy scattering (optional)
 
 The `-alloy` modes implement the elastic alloy-disorder scattering

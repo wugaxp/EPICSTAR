@@ -164,13 +164,15 @@
     integer, dimension(:), allocatable      :: dloc_wavg, en_bin, dloc_wfroh
     integer, dimension(:,:,:), allocatable  :: dloc_weavg_v, dloc_weavg_c
     character (len=100)                     :: prefix,frohname, dummyc, qdir_file
+    character (len=256)                     :: f_dos, f_sig, f_curv
+    logical                                 :: use_onsager, use_onsager_meff
     character (len=50)                      :: outfmt
     character (len=50)                      :: epic_type
     character (len=50)                      :: base_type
     character (len=50)                      :: alloy_param
     character (len=120)                     :: alloy_label
     character (len=48)                      :: tau_note
-    real(dp)                                :: tmp, factor
+    real(dp)                                :: tmp, factor, mval_direct
     real(dp)                                :: gs, temp, temp1, invT, beta, volume
     real(dp)                                :: mu1, mu2, dmu, scissor
     real(dp)                                :: n_carrier, n_upper, n_lower
@@ -392,11 +394,33 @@
        prefix=trim(prefix)//'.'
     end if
     !-------------------------------------------!
+    ! choose BoltzTraP energy spectra or direct Onsager spectra
+    !-------------------------------------------!
+    use_onsager = .false.
+    use_onsager_meff = .false.
+    inquire(file=trim(prefix)//'onsager.sigxx', exist=use_onsager)
+    if (use_onsager) then
+       f_dos = trim(prefix)//'onsager.transdos'
+       f_sig = trim(prefix)//'onsager.sigxx'
+       inquire(file=trim(prefix)//'onsager.m_eff', exist=use_onsager_meff)
+       if (use_onsager_meff) then
+          f_curv = trim(prefix)//'onsager.m_eff'
+       else
+          f_curv = trim(prefix)//'curv'
+          write(0,*) 'Warning: onsager.m_eff missing; using axis-aligned curv fallback'
+       end if
+       write(6,*) 'Using direct Onsager spectra: ', trim(f_sig)
+    else
+       f_dos = trim(prefix)//'transdos'
+       f_sig = trim(prefix)//'sigxx'
+       f_curv = trim(prefix)//'curv'
+    end if
+    !-------------------------------------------!
     ! get number of lines, allocate and initialize
     !-------------------------------------------!
 
-    nlines   = count_lines(trim(prefix)//'transdos')
-    if (nlines .ne. count_lines(trim(prefix)//'sigxx')) stop ' nlines not matching between dos and sigxx'
+    nlines   = count_lines(trim(f_dos))
+    if (nlines .ne. count_lines(trim(f_sig))) stop ' nlines not matching between dos and sigxx'
 
     allocate(mu      (nmu))
     allocate(n_e     (nmu))
@@ -497,7 +521,7 @@
     !-------------------------------------------!
 
     file_unit=101
-    open(file_unit,file=trim(prefix)//'transdos',form='formatted',&
+    open(file_unit,file=trim(f_dos),form='formatted',&
          status='old',err=101)
     read(file_unit,*) ! skip comment
     do i = 1, nlines
@@ -509,7 +533,7 @@
     write(6,*) "transdos file read"
 
     file_unit=101
-    open(file_unit,file=trim(prefix)//'sigxx',form='formatted',&
+    open(file_unit,file=trim(f_sig),form='formatted',&
          status='old',err=101)
 
     do i = 1, nlines
@@ -522,7 +546,7 @@
     sigxx(:,:,:) = sigxx(:,:,:) * factor
 
     file_unit=101
-    open(file_unit,file=trim(prefix)//'curv',form='formatted',&
+    open(file_unit,file=trim(f_curv),form='formatted',&
          status='old',err=101)
     file_unit2=301
     open(file_unit2,file=trim(prefix)//'m_eff.dat',form='formatted',&
@@ -531,27 +555,37 @@
     write(file_unit2,'("#",2A16)') "e  (eV)", "m_eff"
     outfmt = '(" ",f16.8,e12.4)'
     allocate(m_eff(nlines))
-    do i = 1, nlines
-       read(file_unit,*) tmp,  ((curv_tmp(u,v),u=1,3),v=1,3)
-       if (abs(en(i) - tmp *rytoev) .gt. eps8) write(0,*) 'Warning! energy in dos and curv not matching'
-       det_curv = curv_tmp(1,1)*curv_tmp(2,2)*curv_tmp(3,3)&
-               & +curv_tmp(1,2)*curv_tmp(2,3)*curv_tmp(3,1)&
-               & +curv_tmp(1,3)*curv_tmp(2,1)*curv_tmp(3,2)&
-               & -curv_tmp(1,1)*curv_tmp(2,3)*curv_tmp(3,2)&
-               & -curv_tmp(1,2)*curv_tmp(2,1)*curv_tmp(3,3)&
-               & -curv_tmp(1,3)*curv_tmp(2,2)*curv_tmp(3,1)
-       if (dos(i) > 0.d0 .and. curv_tmp(1,1) > 0.d0 .and. det_curv > 0.d0) then
-          m_eff(i) = dos(i) * rytoev / gs / det_curv**onethird * two
-       else
-          ! Indefinite/zero curvature gives no meaningful isotropic mass;
-          ! avoid NaN/Inf propagating into Frohlich/impurity rates.
-          m_eff(i) = zero
-       end if
-       write(file_unit2,outfmt) en(i), (m_eff(i))
-    end do
+    if (use_onsager_meff) then
+       do i = 1, nlines
+          read(file_unit,*) tmp, mval_direct
+          if (abs(en(i) - tmp) .gt. eps8) write(0,*) 'Warning! energy in dos and direct m_eff not matching'
+          m_eff(i) = max(zero, mval_direct)
+          write(file_unit2,outfmt) en(i), (m_eff(i))
+       end do
+       write(6,*) "direct onsager m_eff file read"
+    else
+       do i = 1, nlines
+          read(file_unit,*) tmp,  ((curv_tmp(u,v),u=1,3),v=1,3)
+          if (abs(en(i) - tmp *rytoev) .gt. eps8) write(0,*) 'Warning! energy in dos and curv not matching'
+          det_curv = curv_tmp(1,1)*curv_tmp(2,2)*curv_tmp(3,3)&
+                  & +curv_tmp(1,2)*curv_tmp(2,3)*curv_tmp(3,1)&
+                  & +curv_tmp(1,3)*curv_tmp(2,1)*curv_tmp(3,2)&
+                  & -curv_tmp(1,1)*curv_tmp(2,3)*curv_tmp(3,2)&
+                  & -curv_tmp(1,2)*curv_tmp(2,1)*curv_tmp(3,3)&
+                  & -curv_tmp(1,3)*curv_tmp(2,2)*curv_tmp(3,1)
+          if (dos(i) > 0.d0 .and. curv_tmp(1,1) > 0.d0 .and. det_curv > 0.d0) then
+             m_eff(i) = dos(i) * rytoev / gs / det_curv**onethird * two
+          else
+             ! Indefinite/zero curvature gives no meaningful isotropic mass;
+             ! avoid NaN/Inf propagating into Frohlich/impurity rates.
+             m_eff(i) = zero
+          end if
+          write(file_unit2,outfmt) en(i), (m_eff(i))
+       end do
+       write(6,*) "curv file read"
+    end if
     close(file_unit2)
     close(file_unit)
-    write(6,*) "curv file read"
 
     if (crta) then
       ! CRTA still needs the band edges from the epic.g2 header to separate

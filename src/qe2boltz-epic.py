@@ -371,6 +371,244 @@ def write_epa_eig(path: Path, data, nbnd_exclude: int = 0, include_time_reversal
     )
 
 
+
+def _symmetry_records(data, include_time_reversal=True):
+    """Expand an irreducible QE k list into the full uniform star grid.
+
+    The expansion is identical to :func:`write_epa_eig` (spatial rotations,
+    QE per-operation time-reversal flags and, for non-magnetic runs, global
+    k -> -k).  Return ``(krystal_k, energy_ry)`` pairs with duplicates removed.
+    """
+    if data["spin"] and not data["soc"]:
+        raise ValueError(
+            "--onsager is not implemented for collinear LSDA (two spin channels)"
+        )
+    nbnd = data["nbnd"]
+    sym_ops = [np.asarray(r, dtype=int).reshape(3, 3).T for r in data["rot"]]
+    t_rev = data.get("t_rev") or [0] * len(sym_ops)
+    use_global_tr = include_time_reversal and not data.get("magnetic", False)
+    seen = set()
+    records = []
+    for ik in range(data["nkpt"]):
+        k0 = np.asarray(data["kpoint"][ik], dtype=float)
+        e = np.asarray(data["energy"][ik][:nbnd], dtype=float)
+        for sym, tr in zip(sym_ops, t_rev):
+            s0 = -1.0 if tr else 1.0
+            for sign in ((s0, -s0) if use_global_tr else (s0,)):
+                k = sign * (sym @ k0)
+                k = k - np.floor(k + 0.5)
+                key = tuple(np.round(k * 1.0e6).astype(int))
+                if key in seen:
+                    continue
+                seen.add(key)
+                records.append((k, e))
+    return records
+
+
+def _uniform_grid(records, tol=2.0e-4):
+    """Map symmetry-expanded k points onto a uniform reciprocal grid.
+
+    Returns ``(energies[n1,n2,n3,nb], axes_steps)`` in the QE crystal
+    coordinate ordering.  A non-uniform (bands-path) input is rejected.
+    """
+    kpts = np.asarray([r[0] for r in records], dtype=float)
+    ener = np.asarray([r[1] for r in records], dtype=float)
+    coords = []
+    for axis in range(3):
+        vals = np.sort(np.unique(np.round(kpts[:, axis], 5)))
+        if len(vals) == 0:
+            raise ValueError("empty k grid")
+        if len(vals) > 1:
+            steps = np.diff(vals)
+            h = 1.0 / len(vals)
+            if np.max(np.abs(steps - h)) > tol:
+                raise ValueError(
+                    "direct Onsager mode requires a uniform full k mesh "
+                    f"(axis {axis}: spacing {steps[:4]} vs {h:.6f})"
+                )
+        coords.append(vals)
+    shape = tuple(len(c) for c in coords)
+    if int(np.prod(shape)) != len(kpts):
+        raise ValueError(
+            "symmetry-expanded k list is not a complete uniform mesh "
+            f"({len(kpts)} points vs {shape})"
+        )
+    idx = np.zeros((len(kpts), 3), dtype=int)
+    for axis in range(3):
+        vals = coords[axis]
+        # nearest unique coordinate; coordinates are sorted after expansion
+        for ik, x in enumerate(kpts[:, axis]):
+            j = int(np.argmin(np.abs(vals - x)))
+            if abs(vals[j] - x) > tol:
+                raise ValueError(f"k point {x} does not lie on the inferred mesh")
+            idx[ik, axis] = j
+    out = np.full(shape + (ener.shape[1],), np.nan)
+    for ix, e in zip(idx, ener):
+        out[tuple(ix)] = e
+    if not np.isfinite(out).all():
+        raise ValueError("uniform k mesh has unfilled grid points")
+    return out, shape
+
+
+def _direct_spectral_files(outdir: Path, prefix: str, nscf: Path,
+                           g2_file: Path, nbnd_exclude: int,
+                           include_time_reversal: bool = True, refine: int = 4):
+    """Write direct Onsager DOS, velocity-squared DOS and effective mass.
+
+    This is the fallback/validation route that does not call BoltzTraP.  It
+    expands the QE NSCF eigenvalues to the full uniform k grid, differentiates
+    the band energies with central finite differences in crystal coordinates,
+    and bins the resulting velocity tensor on the energy grid implied by
+    ``prefix.epic.g2``.  Velocities use the Rydberg atomic velocity convention
+    of the BoltzTraP ``sigxx`` path; the generated files therefore have the
+    same file format and normalization as ``prefix.transdos``/``prefix.sigxx``.
+    """
+    data = parse_qe_output(nscf)
+    records = _symmetry_records(data, include_time_reversal=include_time_reversal)
+    e_grid, shape = _uniform_grid(records)
+    n1, n2, n3, nbnd = e_grid.shape
+    if nbnd_exclude < 0 or nbnd_exclude >= nbnd:
+        raise ValueError("nbnd_exclude out of range for --onsager")
+    e_grid = e_grid[..., nbnd_exclude:]
+    nbnd_eff = nbnd - nbnd_exclude
+
+    # Reciprocal lattice B: k_cart = k_crystal @ B (Bohr^-1).  QE prints
+    # avec in Bohr and crystal coordinates; the row transform is verified
+    # by the free-electron check documented in docs/WORKFLOW.md.
+    a_lat = np.asarray(data["avec"], dtype=float)
+    b_lat = 2.0 * np.pi * np.linalg.inv(a_lat).T
+    inv_b_t = np.linalg.inv(b_lat).T
+    inv_b = np.linalg.inv(b_lat)
+
+    # Read the epic.g2 energy window used by tau.epic.x.
+    with g2_file.open() as f:
+        f.readline()
+        ev, dev, nev, ndev = map(float, f.readline().split())
+        ec, dec, nec, ndec = map(float, f.readline().split())
+    de_ev = abs(dev)
+    val_lo = min(ev, ev + dev * (int(nev) - 1))
+    val_hi = max(ev, ev + dev * (int(nev) - 1))
+    con_lo = min(ec, ec + dec * (int(nec) - 1))
+    con_hi = max(ec, ec + dec * (int(nec) - 1))
+    low = min(val_lo, con_lo)
+    high = max(val_hi, con_hi)
+    ngrid = int(round((high - low) / de_ev)) + 1
+    en_ev = low + np.arange(ngrid) * de_ev
+    de_ry = de_ev / rydberg
+    en_ry = en_ev / rydberg
+
+    # Direct Onsager spectral integration with periodic Fourier refinement of
+    # the uniform NSCF mesh.  The raw mesh has discrete level spacing close to
+    # the thermal window; zero-padding the reciprocal-space Fourier coefficients
+    # gives a smooth periodic band surface without Wannier projection or a
+    # BoltzTraP call.  Velocities and the mass tensor are then evaluated on the
+    # refined mesh with central differences.
+    refine = max(1, int(refine))
+    mshape = (n1 * refine, n2 * refine, n3 * refine)
+    hstep = [1.0 / m for m in mshape]
+    dos = np.zeros(ngrid)
+    sig = np.zeros((3, 3, ngrid))
+    me_num = np.zeros(ngrid)
+    me_wgt = np.zeros(ngrid)
+    nk = float(len(records))
+    refine_vol = float(refine ** 3)
+
+    for ib in range(nbnd_eff):
+        e_in = e_grid[:, :, :, ib]  # Ry
+        if refine == 1:
+            e_ref = e_in
+        else:
+            fcoef = np.fft.fftn(e_in)
+            fpad = np.zeros(mshape, dtype=complex)
+            fshift = np.fft.fftshift(fcoef)
+            cs = tuple(m // 2 for m in mshape)
+            ss = tuple(n // 2 for n in e_in.shape)
+            fpad[cs[0] - ss[0]:cs[0] - ss[0] + e_in.shape[0],
+                 cs[1] - ss[1]:cs[1] - ss[1] + e_in.shape[1],
+                 cs[2] - ss[2]:cs[2] - ss[2] + e_in.shape[2]] = fshift
+            e_ref = np.real(np.fft.ifftn(np.fft.ifftshift(fpad))) * refine_vol
+        # First derivatives on the refined mesh (Ry per crystal coordinate)
+        vc = []
+        for ax in range(3):
+            vc.append(
+                (np.roll(e_ref, -1, axis=ax) - np.roll(e_ref, 1, axis=ax))
+                / (2.0 * hstep[ax])
+            )
+        vc = np.stack(vc, axis=-1)
+        v_ref = vc @ inv_b_t
+        # Second derivatives for m_eff (only polar/impurity branches use it)
+        hs = np.zeros(mshape + (3, 3))
+        for ax in range(3):
+            hs[..., ax, ax] = (
+                np.roll(e_ref, -1, axis=ax) - 2.0 * e_ref
+                + np.roll(e_ref, 1, axis=ax)
+            ) / (hstep[ax] ** 2)
+        for a in range(3):
+            for b in range(a + 1, 3):
+                hab = (
+                    np.roll(np.roll(e_ref, -1, axis=a), -1, axis=b)
+                    - np.roll(np.roll(e_ref, -1, axis=a), 1, axis=b)
+                    - np.roll(np.roll(e_ref, 1, axis=a), -1, axis=b)
+                    + np.roll(np.roll(e_ref, 1, axis=a), 1, axis=b)
+                ) / (4.0 * hstep[a] * hstep[b])
+                hs[..., a, b] = hab
+                hs[..., b, a] = hab
+        hc = np.einsum("ai,...ab,bj->...ij", inv_b, 0.5 * hs, inv_b.T)
+        det_h = np.linalg.det(hc)
+        mass = np.zeros_like(e_ref)
+        mok_grid = np.abs(det_h) > 1.0e-12
+        mass[mok_grid] = 1.0 / np.cbrt(np.abs(det_h[mok_grid]))
+        ev_b = e_ref.ravel() * rydberg
+        vv_b = v_ref.reshape(-1, 3)
+        mm_b = mass.ravel()
+        xx = (ev_b - low) / de_ev
+        k0 = np.floor(xx).astype(int)
+        w = xx - k0
+        mask = (k0 >= 0) & (k0 + 1 < ngrid)
+        if not np.any(mask):
+            continue
+        k0 = k0[mask]
+        w = w[mask]
+        vv_b = vv_b[mask]
+        mm_b = mm_b[mask]
+        base_w = 1.0 / (nk * refine_vol * de_ry)
+        wt = base_w * (1.0 - w)
+        ww2 = base_w * w
+        dos += np.bincount(k0, weights=wt, minlength=ngrid)
+        dos += np.bincount(k0 + 1, weights=ww2, minlength=ngrid)
+        for a in range(3):
+            for b in range(3):
+                val = vv_b[:, a] * vv_b[:, b]
+                sig[a, b] += np.bincount(k0, weights=val * wt, minlength=ngrid)
+                sig[a, b] += np.bincount(k0 + 1, weights=val * ww2, minlength=ngrid)
+        mok = mm_b > 0.0
+        if np.any(mok):
+            kk = k0[mok]
+            w1 = wt[mok]
+            w2 = ww2[mok]
+            me_num += np.bincount(kk, weights=mm_b[mok] * w1, minlength=ngrid)
+            me_num += np.bincount(kk + 1, weights=mm_b[mok] * w2, minlength=ngrid)
+            me_wgt += np.bincount(kk, weights=w1, minlength=ngrid)
+            me_wgt += np.bincount(kk + 1, weights=w2, minlength=ngrid)
+    with (outdir / (prefix + ".onsager.transdos")).open("w") as f:
+        f.write("#DOS(states/Ry/spin) direct Onsager spectral integral\n")
+        for i in range(ngrid):
+            f.write(f"{en_ry[i]:22.12e} {dos[i]:22.12e} {0.0:22.12e}\n")
+    with (outdir / (prefix + ".onsager.sigxx")).open("w") as f:
+        for i in range(ngrid):
+            vals = [sig[u, v, i] for v in range(3) for u in range(3)]
+            f.write(f"{en_ry[i]:22.12e} " + " ".join(f"{x:22.12e}" for x in vals) + "\n")
+    with (outdir / (prefix + ".onsager.m_eff")).open("w") as f:
+        for i in range(ngrid):
+            m = me_num[i] / me_wgt[i] if me_wgt[i] > 0 else 0.0
+            f.write(f"{en_ev[i]:16.8f} {m:16.8e}\n")
+    print(
+        f"Wrote direct Onsager spectra to {outdir} "
+        f"({len(records)} k points, {nbnd_eff} bands, {ngrid} energy points, "
+        f"de={de_ev:.6g} eV)"
+    )
+
+
 def write_boltz_inputs(boltz_dir: Path, prefix: str, data, nbnd_exclude: int):
     """Write BoltzTraP input files from parsed QE data.
 
@@ -500,6 +738,31 @@ def main(argv=None):
         default=None,
         help="BoltzTraP input directory (default: ./<prefix>-boltz)",
     )
+    parser.add_argument(
+        "--onsager",
+        action="store_true",
+        help="also write direct Onsager spectral files from the NSCF eigenvalues "
+             "(no BoltzTraP run needed; requires prefix.epic.g2)",
+    )
+    parser.add_argument(
+        "--epic-g2",
+        type=Path,
+        default=None,
+        help="epic.g2 header used for the direct Onsager energy grid "
+             "(default: ./<prefix>.epic.g2)",
+    )
+    parser.add_argument(
+        "--onsager-dir",
+        type=Path,
+        default=None,
+        help="directory for direct Onsager files (default: boltz-dir)",
+    )
+    parser.add_argument(
+        "--onsager-refine",
+        type=int,
+        default=3,
+        help="Fourier zero-padding factor for direct Onsager spectra (default: 3; 1=raw mesh)",
+    )
     args = parser.parse_args(argv)
 
     data = parse_qe_output(args.nscf_out)
@@ -523,6 +786,20 @@ def main(argv=None):
     boltz_dir = args.boltz_dir or (cwd / (args.prefix + "-boltz"))
     boltz_dir.mkdir(parents=True, exist_ok=True)
     write_boltz_inputs(boltz_dir, args.prefix, data, nbnd_exclude)
+
+    if args.onsager:
+        g2 = args.epic_g2 or (boltz_dir / (args.prefix + ".epic.g2"))
+        if not g2.exists():
+            raise FileNotFoundError(
+                f"--onsager requires {g2}; pass --epic-g2 or run epic.x first"
+            )
+        odir = args.onsager_dir or boltz_dir
+        odir.mkdir(parents=True, exist_ok=True)
+        _direct_spectral_files(
+            odir, args.prefix, args.nscf_out, g2, nbnd_exclude,
+            include_time_reversal=not args.no_time_reversal,
+            refine=args.onsager_refine,
+        )
 
     spin = bool(data["spin"] and not data["soc"] and not data["noncolin"])
     spinor = bool(data["soc"] or data["noncolin"])

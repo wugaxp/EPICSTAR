@@ -656,3 +656,39 @@ angles are resolved at the requested `nmesh` resolution.  Mode ordering is
 still the branch order shared with the legacy `.froh` record; explicit
 tests should be repeated when a material has crossing/degenerate polar
 branches.
+
+### 1.6 Direct Onsager spectral path (optional, checks BoltzTraP curvature dependence)
+
+`qe2boltz-epic.py --onsager` and `tau.epic.x` now support an optional direct
+Onsager spectral route in addition to the patched BoltzTraP path:
+
+- The converter expands the irreducible QE NSCF star onto the full uniform
+  k mesh, zero-pads the periodic band-energy Fourier grid (`--onsager-refine`,
+  default 3), evaluates central-difference Rydberg velocities and curvature
+  tensors, and bins `dos`, `sigxx` and scalar `m_eff` on the `epic.g2`
+  window (`PREFIX.onsager.*`).  It does not call BoltzTraP or Wannierise.
+- `tau.epic.x` auto-detects `PREFIX.onsager.sigxx`/`transdos`/`m_eff` and
+  uses them instead of `PREFIX.transdos`/`sigxx`/`curv`; legacy 8-line inputs
+  and the BoltzTraP route are unchanged when the onsager files are absent.
+- The direct path rejects non-uniform k paths and collinear LSDA (two spin
+  channels); SOC/noncollinear scalar-equivalent inputs are accepted.
+
+Si benchmark cross-validation (24^3 NSCF, 1e23 m^-3 fixed density, intrinsic
+`eph`):
+
+| quantity | direct Onsager | BoltzTraP legacy | difference |
+|---|---:|---:|---:|
+| common-window DOS integral | 1.65771 | 1.62714 | +1.9 % |
+| common-window `sigxx(1,1)` integral | 0.134225 | 0.134154 | +0.05 % |
+| mobility at fixed n = 1e23 m^-3 (300 K) | 0.1481 m^2/Vs | 0.1571 m^2/Vs | -5.7 % |
+| mobility at fixed mu = 6.5 eV | 0.1483 m^2/Vs | 0.1574 m^2/Vs | -5.8 % |
+| carrier density at fixed mu = 6.5 eV | 1.482e22 m^-3 | 9.173e21 m^-3 | +61.6 % |
+
+The density difference at fixed mu is dominated by the band-edge tail and the
+different periodic interpolation (direct Fourier refinement vs BoltzTraP
+`lpfac=5`); use fixed-doping comparison or denser NSCF grids before trusting
+absolute fixed-mu carrier densities from the direct route.  The direct scalar
+`m_eff` is approximate and is not a replacement for the signed curvature
+tensor in polar/impurity production.  `scripts/validate_onsager_direct.py`
+checks the direct files, finite values, tensor symmetry, grid step and
+common-window integrals.

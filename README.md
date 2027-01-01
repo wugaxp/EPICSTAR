@@ -304,3 +304,9 @@ drivers) is released under the MIT License, see [`LICENSE`](LICENSE). Patches to
 Quantum ESPRESSO (`src/qe-6.3-EPIC.patch`, `src/qe8-overlay/`) and BoltzTraP
 (`src/boltztrap-*.patch`) are derivative works and remain under GPL-2.0 and
 LGPL-3.0+, respectively.
+
+Direct Onsager spectra are also available as an optional non-Wannier route:
+`qe2boltz-epic.py --onsager --epic-g2 PREFIX.epic.g2` writes
+`PREFIX.onsager.{transdos,sigxx,m_eff}`, and `tau.epic.x` auto-selects them
+when present.  The Si benchmark fixed-doping mobility differs from the
+BoltzTraP path by -5.7 % (see `docs/WORKFLOW.md` and `docs/AUDIT.md`).

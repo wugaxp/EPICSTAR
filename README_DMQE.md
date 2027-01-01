@@ -396,3 +396,14 @@ the condensed sequence is:
  supercell/far-field caveats; benchmark-level mobility recalculation is
  recorded in `docs/ALLOY_R2SCAN_SUPERCELL.md` and is not a converged SiGe
  production mobility.
+
+### Direct Onsager spectra (optional)
+
+`qe2boltz-epic.py --onsager --epic-g2 PREFIX.epic.g2` writes
+`PREFIX.onsager.{transdos,sigxx,m_eff}` directly from the dense NSCF star
+(periodic Fourier zero-padding, no Wannier/BoltzTraP call).  `tau.epic.x`
+auto-detects these files and uses the direct spectral route; otherwise the
+patched BoltzTraP files remain the default.  The Si benchmark fixed-doping
+mobility agrees with BoltzTraP to -5.7 % (0.1481 vs 0.1571 m^2/Vs), while
+fixed-mu carrier density near the band edge is more interpolation-sensitive
+(+62 % at 6.5 eV).  See `docs/WORKFLOW.md` Step 9 and `docs/AUDIT.md` §1.6.
