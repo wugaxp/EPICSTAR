@@ -104,7 +104,8 @@ A representative production plan for Si/SiGe is:
   width of 0.2 eV and a phonon width of 0.005 eV; converge these for the
   target material.  The optional 8th input line selects the electronic
   k-space double-delta integration method: `gaussian` (default) or
-  `tetrahedron` (linear tetrahedron integration on the uniform k mesh).
+  `tetrahedron` (linear tetrahedron integration on the uniform k mesh) or
+  `tetrahedron-optimized` (QE 20-point optimized tetrahedron stencil).
   In both modes the phonon-frequency q sum uses the line-6 phonon width;
   the electron width is ignored in tetrahedron mode.  Linear tetrahedron
   integration can miss `alpha^2F` between an unsampled band edge and the
@@ -307,9 +308,10 @@ prefix.epa.eig
 
 The optional eighth line selects the electronic k-space double-delta
 integration method: omit it or leave it blank for the default `gaussian`,
-or put `tetrahedron` (alias `tetra`) for linear tetrahedron integration.
-With no external eigenvalue file, keep a blank seventh line before
-`tetrahedron`:
+or put `tetrahedron` (alias `tetra`) for linear tetrahedron integration, or
+`tetrahedron-optimized` (aliases `tetrahedron_opt`, `optimized-tetrahedron`,
+`opt-tetra`, `tetra-opt`) for the QE 20-point optimized stencil.  With no
+external eigenvalue file, keep a blank seventh line before the method:
 
 ```text
 6.2586 -0.0027211383860484776 200 1 4

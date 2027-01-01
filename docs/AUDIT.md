@@ -206,6 +206,17 @@ Known limitations/caveats of tetrahedron mode:
 - The phonon-frequency q integration remains the discrete weighted q sum with
   Gaussian phonon broadening; only the electronic k double-delta uses
   tetrahedra.
+- `tetrahedron-optimized` selects QE's `tetra_type=2` 20-point optimized
+  tetrahedron stencil (`opt_tetra_init` + `wlsm`).  The four effective vertex
+  energies and matrix elements are smoothed with the QE `wlsm` weights before
+  the same linear double-delta kernel is applied; the linear path is unchanged.
+  Validation on the extracted `x=0` gamma-q block of the production q8
+  `epa.k`: linear and optimized runs both finish; optimized shifts the edge
+  bins where linear is zero and changes 52,629 of 151,200 `gavg` values
+  (max absolute change 21.6 in raw `g2` units; linear vs old-binary linear
+  max difference `1e-9`, relative `<1e-7`).  Reproduce/compare the two output
+  files with `scripts/validate_optimized_tetra.py`.  The optimized stencil still
+  keeps the full `el_ph_abs` table and does not replace k-mesh convergence.
 - Exactly parallel initial/final energy gradients (e.g. vertical same-band
   finite-frequency q=0 transitions, flat-band degeneracies) make the exact
   linear double-delta singular; those tetrahedron/band-pair weights are set to

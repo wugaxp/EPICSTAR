@@ -136,7 +136,8 @@ the condensed sequence is:
    The optional 8th line selects the electronic k-space double-delta
    integration method: leave it blank (or omit line 8) for the default
    Gaussian broadening, or put `tetrahedron` (alias `tetra`) for linear
-   tetrahedron integration.  When no external eigenvalue file is used,
+   tetrahedron integration (`tetrahedron-optimized` selects QE's 20-point
+   optimized stencil).  When no external eigenvalue file is used,
    keep a blank line 7 before `tetrahedron`.  Tetrahedron mode uses QE's
    `opt_tetra_init` on the uniform k mesh with the q-specific little group;
    it requires the regular `epa.k` grid/shift, rejects non-collinear

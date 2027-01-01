@@ -104,7 +104,7 @@ The input for **epic.x** is similar to the EPA input because it reads the
 | `6.6992  0.0027211383860484776 200 5 8` | CBM, dE_c, N_E_c, nbnd_min_c, nbnd_max_c |
 | `0.2 0.005` | electron and phonon Gaussian smearing parameters in eV |
 | `Si.epa.eig` (optional) | external eigenvalue filename; blank/omitted uses eigenvalues in `epa.k` |
-| `tetrahedron` (optional 8th line) | BZ integration for the electronic double-delta: `gaussian` (default) or `tetrahedron`; leave line 7 blank if no external eigenvalue file |
+| `tetrahedron` / `tetrahedron-optimized` (optional 8th line) | BZ integration for the electronic double-delta: `gaussian` (default), linear `tetrahedron`, or QE optimized tetrahedron (`tetrahedron-optimized`); leave line 7 blank if no external eigenvalue file |
 
 For lines 4 and 5:
 
@@ -128,7 +128,12 @@ The optional 8th line selects the electronic k-space double-delta
 integration method.  `gaussian` is the default and reproduces the original
 EPIC STAR Gaussian-broadened workflow; `tetrahedron` (alias `tetra`) uses
 linear tetrahedron integration on the uniform k mesh built from `prefix.epa.k`
-with QE's `opt_tetra_init` and the q-specific little group.  In both modes the
+with QE's `opt_tetra_init` and the q-specific little group, while
+`tetrahedron-optimized` (aliases `tetrahedron_opt`, `optimized-tetrahedron`,
+`opt-tetra`, `tetra-opt`) uses QE's 20-point optimized tetrahedron stencil and
+`wlsm` weights.  The optimized path smooths the four effective vertex energies
+and matrix elements with the same QE weights; it is optional and keeps the
+linear path unchanged.  In both modes the
 phonon-frequency dependence over q still uses the Gaussian width from line 6
 (`0.005` eV in the example), while the electron Gaussian width (first value on
 line 6, `0.2` eV) is unused in tetrahedron mode.  If an external eigenvalue

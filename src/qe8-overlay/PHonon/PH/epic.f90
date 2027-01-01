@@ -76,11 +76,15 @@
 !     from inside the OpenMP loop to avoid oversubscription.
 !   * Optional input line 8 selects the electronic k-space double-delta
 !     integration method: 'gaussian' (default; backward compatible with
-!     7-line inputs) or 'tetrahedron' (linear tetrahedron method on the
+!     7-line inputs), 'tetrahedron' (linear tetrahedron method on the
 !     uniform k mesh built with QE opt_tetra_init and the q-specific little
-!     group).  The phonon-frequency q sum still uses the Gaussian width from
-!     line 6; the electron width is ignored in tetrahedron mode.  Both
-!     Gaussian and tetrahedron scattering reductions are OpenMP-parallel
+!     group), or 'tetrahedron-optimized' (QE optimized tetrahedron stencil:
+!     20 surrounding k points and the wlsm weights smooth each tetrahedron's
+!     vertex energies and matrix elements; useful for sharper band-edge
+!     features on the same mesh).  The phonon-frequency q sum still uses the
+!     Gaussian width from line 6; the electron width is ignored in tetrahedron
+!     modes.  Both Gaussian and tetrahedron scattering reductions are
+!     OpenMP-parallel
 !     (set OMP_NUM_THREADS); tetrahedron mode accumulates tetrahedra into
 !     thread-local buffers and reduces them, so its last digits can depend on
 !     the thread count.
@@ -90,8 +94,10 @@
 !     exact double-delta weight).  As noted in the original EPIC STAR
 !     supplementary note 4, linear tetrahedron integration of a gapped band
 !     can give zero alpha^2F between a band edge not sampled by the k mesh
-!     and the nearest sampled energy; keep Gaussian broadening as the default
-!     for production convergence studies and compare both methods.
+!     and the nearest sampled energy; the optimized mode reduces this by
+!     extending the stencil to neighbouring cells, but is not a substitute
+!     for a converged k mesh.  Keep Gaussian broadening as the default for
+!     production convergence studies and compare methods on the same mesh.
 !
 ! Original EPIC STAR implementation by Deng Tianqi (2020), adapted to the
 ! dm-qe/QE 8 build in this repository.
@@ -584,7 +590,13 @@ program epic
     integ_method = 'gaussian'
   case ('tetrahedron', 'tetra')
     use_tetra = .true.
+    tetra_type = 1
     integ_method = 'tetrahedron'
+  case ('tetrahedron-optimized', 'tetrahedron_opt', 'optimized-tetrahedron', &
+        'opt-tetra', 'tetra-opt')
+    use_tetra = .true.
+    tetra_type = 2
+    integ_method = 'tetrahedron-optimized'
   case default
     write(0, '("unsupported integration method: ", a)') trim(integ_method)
     stop 1
@@ -953,13 +965,21 @@ program epic
           stop 1
         end if
       end if
-      tetra_type = 1
+      if (trim(integ_method) == 'tetrahedron-optimized') then
+        tetra_type = 2
+      else
+        tetra_type = 1
+      end if
       if (allocated(tetra)) deallocate(tetra)
       if (allocated(wlsm)) deallocate(wlsm)
       call opt_tetra_init(nsymq, s, time_reversal .and. minus_q, t_rev, &
            at, bg, nkstot, k1, k2, k3, nk1, nk2, nk3, nkstot, xk, kunit)
       if (mpi_rank == 0) then
-        write(6, '("    tetrahedron mode: ntetra = ", i8, " (linear)")') ntetra
+        if (nntetra == 4) then
+          write(6, '("    tetrahedron mode: ntetra = ", i8, " (linear)")') ntetra
+        else
+          write(6, '("    tetrahedron mode: ntetra = ", i8, " (optimized, nntetra = ", i0, ")")') ntetra, nntetra
+        end if
       end if
       allocate(pair_of_full(nkstot))
       pair_of_full = 0
@@ -971,7 +991,7 @@ program epic
         pair_of_full(ikks(ik)) = ik
       end do
       do nt = 1, ntetra
-        do v = 1, 4
+        do v = 1, nntetra
           if (tetra(v, nt) < 1 .or. tetra(v, nt) > nkstot) then
             write(0, '("invalid tetrahedron vertex index")')
             stop 1
@@ -1934,9 +1954,9 @@ contains
 
     integer :: ne_win, nsub, jlo, jhi, j2lo0, j2hi0, j2lo, j2hi
     integer :: jlo_e, jhi_e, jlo_f, jhi_f, jlo_u, jhi_u
-    integer :: jj, jj2, kk_local, nt, vv, isub, jsub, ibnd, jbnd, ikp
+    integer :: jj, jj2, kk_local, nt, vv, isub, jsub, ibnd, jbnd, ikp, ii_t
     integer :: ipert, jpert
-    integer :: vertex_pair(4), vertex_kq(4)
+    integer :: vertex_pair(20), vertex_kq(20)
     real(dp) :: ev(4), fv(4), w(4), wsum, weight_q, vtmp1
     real(dp) :: emin, emax, fmin, fmax, e0, e1, factor, gbuf
     real(dp) :: ee_ry, de_ry, tol_rect
@@ -1944,7 +1964,7 @@ contains
     real(dp), allocatable :: v1_q(:,:), lr_q(:,:)
     real(dp), allocatable :: v1_q_t(:,:), lr_q_t(:,:)
     complex(dp), allocatable :: sum_q(:,:,:,:), el_ph_sum(:,:)
-    complex(dp), allocatable :: sum_q_t(:,:,:,:)
+    complex(dp), allocatable :: sum_q_t(:,:,:,:), el_ph_eff_t(:,:,:)
 
     ne_win = ne(ii_win)
     nsub = nsubbnd(ii_win)
@@ -1970,33 +1990,65 @@ contains
     !$omp         vertex_pair, vertex_kq, ev, fv, w, wsum, emin, emax, fmin, fmax, &
     !$omp         e0, e1, jlo, jhi, j2lo0, j2hi0, j2lo, j2hi, &
     !$omp         jlo_e, jhi_e, jlo_f, jhi_f, jlo_u, jhi_u, jj, jj2, kk_local, &
-    !$omp         v1_q_t, lr_q_t, sum_q_t)
+    !$omp         v1_q_t, lr_q_t, sum_q_t, ii_t, el_ph_eff_t)
     allocate(v1_q_t(ne_win, 2*ndemax-1))
     allocate(lr_q_t(ne_win, 2*ndemax-1))
     allocate(sum_q_t(nmodes, nmodes, ne_win, 2*ndemax-1))
+    allocate(el_ph_eff_t(nmodes, nmodes, 4))
     v1_q_t = 0.d0
     lr_q_t = 0.d0
     sum_q_t = (0.d0, 0.d0)
+    el_ph_eff_t = (0.d0, 0.d0)
     !$omp do schedule(dynamic,1)
     do nt = 1, ntetra
-      do vv = 1, 4
+      do vv = 1, nntetra
         ikp = pair_of_full(tetra(vv, nt))
         vertex_pair(vv) = ikp
         vertex_kq(vv) = ikqs(ikp)
       end do
       do isub = 1, nsub
         ibnd = bpair(1, ii_win) + isub - 1
-        do vv = 1, 4
-          ev(vv) = et(ibnd, tetra(vv, nt))
-        end do
+        if (nntetra == 4) then
+          do vv = 1, 4
+            ev(vv) = et(ibnd, tetra(vv, nt))
+          end do
+        else
+          ev = 0.d0
+          do ii_t = 1, nntetra
+            do vv = 1, 4
+              ev(vv) = ev(vv) + wlsm(vv, ii_t) * et(ibnd, tetra(ii_t, nt))
+            end do
+          end do
+        end if
         emin = minval(ev)
         emax = maxval(ev)
         call energy_grid_range(ee_ry, de_ry, nmax_final, emin, emax, jlo_e, jhi_e)
         do jsub = 1, nsub
           jbnd = bpair(1, ii_win) + jsub - 1
-          do vv = 1, 4
-            fv(vv) = et(jbnd, vertex_kq(vv))
-          end do
+          if (nntetra == 4) then
+            do vv = 1, 4
+              fv(vv) = et(jbnd, vertex_kq(vv))
+            end do
+          else
+            fv = 0.d0
+            do ii_t = 1, nntetra
+              do vv = 1, 4
+                fv(vv) = fv(vv) + wlsm(vv, ii_t) * et(jbnd, vertex_kq(ii_t))
+              end do
+            end do
+            el_ph_eff_t = (0.d0, 0.d0)
+            do ii_t = 1, nntetra
+              ikp = vertex_pair(ii_t)
+              do vv = 1, 4
+                do jpert = 1, nmodes
+                  do ipert = 1, nmodes
+                    el_ph_eff_t(ipert, jpert, vv) = el_ph_eff_t(ipert, jpert, vv) + &
+                        wlsm(vv, ii_t) * el_ph_abs(ipert, jpert, jsub, isub, ikp)
+                  end do
+                end do
+              end do
+            end do
+          end if
           fmin = minval(fv)
           fmax = maxval(fv)
           call energy_grid_range(ee_ry, de_ry, nmax_final, fmin, fmax, jlo_f, jhi_f)
@@ -2044,14 +2096,24 @@ contains
               end if
               do vv = 1, 4
                 if (abs(w(vv)) <= 1.d-30) cycle
-                ikp = vertex_pair(vv)
-                do jpert = 1, nmodes
-                  do ipert = 1, nmodes
-                    sum_q_t(ipert, jpert, jj, kk_local) = &
-                        sum_q_t(ipert, jpert, jj, kk_local) + &
-                        (weight_q * w(vv)) * el_ph_abs(ipert, jpert, jsub, isub, ikp)
+                if (nntetra == 4) then
+                  ikp = vertex_pair(vv)
+                  do jpert = 1, nmodes
+                    do ipert = 1, nmodes
+                      sum_q_t(ipert, jpert, jj, kk_local) = &
+                          sum_q_t(ipert, jpert, jj, kk_local) + &
+                          (weight_q * w(vv)) * el_ph_abs(ipert, jpert, jsub, isub, ikp)
+                    end do
                   end do
-                end do
+                else
+                  do jpert = 1, nmodes
+                    do ipert = 1, nmodes
+                      sum_q_t(ipert, jpert, jj, kk_local) = &
+                          sum_q_t(ipert, jpert, jj, kk_local) + &
+                          (weight_q * w(vv)) * el_ph_eff_t(ipert, jpert, vv)
+                    end do
+                  end do
+                end if
               end do
             end do
           end do
@@ -2067,6 +2129,7 @@ contains
     deallocate(v1_q_t)
     deallocate(lr_q_t)
     deallocate(sum_q_t)
+    deallocate(el_ph_eff_t)
     !$omp end parallel
 
     do jj = 1, ne_win
