@@ -692,3 +692,38 @@ absolute fixed-mu carrier densities from the direct route.  The direct scalar
 tensor in polar/impurity production.  `scripts/validate_onsager_direct.py`
 checks the direct files, finite values, tensor symmetry, grid step and
 common-window integrals.
+
+
+### 1.7 AMSET-style external impurity channels and opt-in neutral impurity
+
+The `imp` mode already implements the Brooks-Herring ionized-impurity rate
+with Thomas-Fermi screening (`LDm2` from `dn/dmu`), fixed `n_imp` or
+charge-neutrality density, and Rydberg-converted effective masses.  This is
+the AMSET `IMP` physical channel (AMSET also exposes analytical ADP/POP/PIE
+rates; EPIC STAR intentionally keeps the DFPT EPA electron-phonon rate and
+does not double-count analytical phonon terms).
+
+Added in this round:
+
+- `epic_type` suffix `-neutral` (combinable with `-alloy`, e.g.
+  `imp-alloy-neutral`); old `eph`/`tf-eph`/`imp` inputs remain unchanged.
+- Optional third value on line 9: `n_imp eps_r [n_neutral]`; missing third
+  value is read as zero so old two-value inputs remain valid.
+- Erginsoy (1950) neutral-impurity rate
+  `1/tau = 20 eps_r eps0 N_neutral hbar^3 / (e^2 m*^2)` using the
+  energy-dependent `m_eff` table, added only in `1/tau_total`.
+- Output `prefix.invtau_neutral.dat`; default modes do not emit or add it.
+- `scripts/validate_neutral_impurity.py` independently recomputes the SI
+  formula from `m_eff.dat` and checks every tabulated energy (Si benchmark,
+  `n_neutral = 1e24 m^-3`, `eps_r = 14.323856554`: 398 rows checked, maximum
+  relative difference `3.51e-4`, from the legacy Fortran physical constants).
+- Regression checks on the official Si benchmark: `imp` with two-value line 9
+  reproduces the previous impurity route; `imp-neutral` changes mobility as
+  expected (e.g. at mu = 6.50 eV, 0.1390 -> 0.09617 m^2/Vs with
+  n_neutral = 1e24 m^-3); `imp-alloy-neutral` parses and runs.
+- Boundary: AMSET analytical ADP/POP/PIE rates are not duplicated in
+  EPIC STAR.  Piezoelectric long-range scattering remains a separate future
+  item because it needs a material-specific piezoelectric tensor/interface
+  and has no AMSET numerical benchmark installed here.  The neutral model
+  is a scalar effective-mass Erginsoy approximation, not an ab-initio
+  defect calculation.

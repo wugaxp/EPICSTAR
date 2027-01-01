@@ -20,7 +20,10 @@
   !   6. epic_type              : crta, eph, tf-eph, or imp.  Append "-alloy"
   !                               (eph-alloy, tf-eph-alloy, imp-alloy) to add
   !                               elastic Murphy-Armando/Fahy (M-A/F) alloy
-  !                               scattering.  CRTA cannot be combined with alloy.
+  !                               scattering.  Append "-neutral" to add the
+  !                               Erginsoy neutral-impurity channel (external
+  !                               to DFPT EPA; opt-in only).  CRTA cannot be
+  !                               combined with alloy or neutral.
   !   7. volume                 : unit-cell volume in Ang^3 (primitive diamond cell
   !                               for alloy scattering; a0^3/8 = volume/2)
   !   8. frohname               : blank for no Frohlich correction, otherwise
@@ -28,12 +31,15 @@
   !                               If <frohname>.qdir and <prefix>.epic.qdir
   !                               both exist, the direction-resolved Frohlich
   !                               rate is used and epic.invq2 is not read.
-  !   9. n_imp eps_r            : required for tf-eph and imp; impurity
+  !   9. n_imp eps_r [n_neutral]: required for tf-eph and imp; impurity
   !                               concentration in m^-3 and dielectric
   !                               constant.  Set n_imp=0 for charge neutrality.
-  !                               When a .froh file is supplied, eps_r may be
-  !                               0 as a placeholder and is taken from the
-  !                               .froh file after it is read.
+  !                               Optional n_neutral (m^-3) is used by the
+  !                               "-neutral" suffix; omitted means zero so
+  !                               old two-value lines stay valid.  When a
+  !                               .froh file is supplied, eps_r may be 0 as a
+  !                               placeholder and is taken from the .froh file
+  !                               after it is read.
   !   alloy line                : for -alloy modes, add one line containing
   !                               x_Ge (Ge mole fraction in [0,1]), optionally
   !                               followed by an alloy parameter-set label,
@@ -92,8 +98,8 @@
   ! prefix.sigma.dat, prefix.Seebeck.dat, prefix.PF.dat,
   ! prefix.mobility.dat, prefix.kappa.dat, and the corresponding
   ! prefix.e.*/prefix.h.* files.  prefix.TFlength.dat is emitted for
-  ! tf-eph/imp, prefix.invtau_imp.dat for imp, and
-  ! prefix.invtau_alloy.dat for -alloy modes.
+  ! tf-eph/imp, prefix.invtau_imp.dat for imp, prefix.invtau_neutral.dat
+  ! for -neutral modes, and prefix.invtau_alloy.dat for -alloy modes.
   !
   ! OpenMP/memory note: independent chemical-potential samples are processed
   ! in bounded blocks of at most 64 samples.  The Fermi/Bose functions,
@@ -147,7 +153,7 @@
     logical                                 :: crta, epic
     logical                                 :: lfroh,thomasfermi, impurity, fixed_imp, fixed_n
     logical                                 :: qdir_mode, qdir_file_exists, qdir_marker
-    logical                                 :: alloy
+    logical                                 :: alloy, neutral
     integer                                 :: file_unit, file_unit2
     integer                                 :: io
     integer                                 :: i, j, ii, jj, nu          ! general counter
@@ -180,7 +186,7 @@
     real(dp)                                :: covxy, covxy2, varxx, xbar, ybar, y2bar, slope, slope2,factor2
     real(dp)                                :: ev, dev, ec, dec, Eg, e_eff
     real(dp)                                :: enmin, enmax, de_dos
-    real(dp)                                :: eps_r, n_imp !, c2pl
+    real(dp)                                :: eps_r, n_imp, n_neutral
     real(dp)                                :: x_ge
     real(dp)                                :: dV_c2, dV_c1, dV_c0
     real(dp), dimension(:),     allocatable :: en, dos, dos_u, dos_d
@@ -195,9 +201,9 @@
     real(dp) :: qdir_qx, qdir_qy, qdir_qz, qdir_ww, qdir_tt, qdir_pp, qdir_fr, qdir_cc
     real(dp) :: wf_l, c2_l, invwf_l, nf_l, wgt_l
     real(dp), dimension(:,:),   allocatable :: fe, feminusone, neg_dfde, tau, invtau_imp
-    real(dp), dimension(:),     allocatable :: tau_mid, invtau_imp_mid
+    real(dp), dimension(:),     allocatable :: tau_mid, invtau_imp_mid, invtau_neutral_mid
     real(dp), dimension(:,:),   allocatable :: invtau_mid
-    real(dp), dimension(:,:),   allocatable :: invtau_alloy
+    real(dp), dimension(:,:),   allocatable :: invtau_alloy, invtau_neutral
     real(dp), dimension(:,:,:), allocatable :: gavg_v, gavg_c, invtau, weavg_v, weavg_c, neavg_v, neavg_c
     real(dp), dimension(:,:,:), allocatable :: sigxx
     real(dp), dimension(:,:),   allocatable :: inv_sigma
@@ -245,15 +251,27 @@
        write(6,*) "Lowest and highest chemical potential to calculate: ",mu1,mu2
     endif
     read(5, *)     epic_type    !! type of EPIC STAR
-    ! Optional "-alloy" suffix enables elastic M-A/F alloy scattering.
+    ! Optional "-alloy"/"-neutral" suffixes enable external elastic channels.
     alloy = .false.
+    neutral = .false.
     base_type = adjustl(trim(epic_type))
-    if (len_trim(base_type) >= 6) then
-       if (base_type(len_trim(base_type)-5:len_trim(base_type)) == '-alloy') then
-          alloy = .true.
-          base_type = base_type(1:len_trim(base_type)-6)
+    do
+       if (len_trim(base_type) >= 6) then
+          if (base_type(len_trim(base_type)-5:len_trim(base_type)) == '-alloy') then
+             alloy = .true.
+             base_type = base_type(1:len_trim(base_type)-6)
+             cycle
+          endif
        endif
-    endif
+       if (len_trim(base_type) >= 8) then
+          if (base_type(len_trim(base_type)-7:len_trim(base_type)) == '-neutral') then
+             neutral = .true.
+             base_type = base_type(1:len_trim(base_type)-8)
+             cycle
+          endif
+       endif
+       exit
+    enddo
     read(5, *)     volume      !! cell volume in Ang^3
     write(6,*) "Unit cell volume: ",volume
     read(5,'(a)',iostat=io) frohname
@@ -293,6 +311,10 @@
        write(0,*) 'alloy scattering is not available in CRTA mode'
        stop 1
     end if
+    if (neutral .and. crta) then
+       write(0,*) 'neutral impurity scattering is not available in CRTA mode'
+       stop 1
+    end if
     ! CRTA uses the BoltzTraP sigma/tau distribution directly: sigma,
     ! mobility, PF and kappa_e are then per unit relaxation time; Seebeck is
     ! tau-independent.  The transport distribution is fused into the moment
@@ -304,17 +326,27 @@
        stop 'Frohlich correction is not available in CRTA mode'
     endif
 
-    if (thomasfermi .or. impurity) then
-       ! tf-eph needs eps_r for Thomas-Fermi screening; imp additionally
-       ! uses n_imp.  Read the line for both modes so eps_r is initialized.
+    n_neutral = zero
+    if (thomasfermi .or. impurity .or. neutral) then
+       ! tf-eph/imp need eps_r and n_imp; neutral additionally reads an
+       ! optional third value n_neutral (m^-3) on the same line.  Existing
+       ! two-value lines remain valid with n_neutral = 0.
        n_imp = zero
        eps_r = zero
-       read(5,*,iostat=io) n_imp, eps_r
+       read(5,'(a)',iostat=io) dummyc
+       if (io .ne. 0) stop 'missing impurity/dielectric line for tf-eph/imp/neutral'
+       read(dummyc,*,iostat=io) n_imp, eps_r, n_neutral
+       if (io .ne. 0) then
+          n_neutral = zero
+          read(dummyc,*,iostat=io) n_imp, eps_r
+       end if
        if (io .ne. 0 .or. (eps_r <= zero .and. .not. lfroh)) then
-          stop 'missing or invalid impurity/dielectric line for tf-eph/imp'
+          stop 'missing or invalid impurity/dielectric line for tf-eph/imp/neutral'
        end if
        write(6,*) 'n_imp = ', n_imp
+       write(6,*) 'n_neutral = ', n_neutral
        n_imp = abs(n_imp)
+       n_neutral = abs(n_neutral)
        if (impurity .and. n_imp .ne. 0.d0) then
           fixed_imp=.true. ! fixed impurity concentration
           write(6,*) "Computed at fixed impurity density ",n_imp
@@ -465,6 +497,7 @@
     allocate(tau     (nlines,nmu_blk))
     allocate(tau_mid(nlines))
     allocate(invtau_imp_mid(nlines))
+    allocate(invtau_neutral_mid(nlines))
     if (gs .eq. 1) then
        allocate(dos_u (nlines))
        allocate(dos_d (nlines))
@@ -484,6 +517,7 @@
     tau     = zero 
     tau_mid = zero 
     invtau_imp_mid = zero
+    invtau_neutral_mid = zero
 
     inv_sigma = zero
     mob       = zero
@@ -634,9 +668,11 @@
 
       allocate(invtau (nmodes,nlines,nmu_blk))
       allocate(invtau_imp (nlines,nmu_blk))
+      allocate(invtau_neutral (nlines,nmu_blk))
       allocate(invtau_mid(nmodes,nlines))
       invtau_mid = zero
       invtau_imp_mid = zero
+      invtau_neutral_mid = zero
       tau_mid = zero
       allocate(wavg(nmodes))
       allocate(navg(nmodes))
@@ -647,6 +683,7 @@
       allocate(dendev(ndegrid))
       invtau    = zero 
       invtau_imp= zero 
+      invtau_neutral = zero
       wavg      = zero
       navg      = 0
       dloc_wavg = 0
@@ -1078,7 +1115,7 @@
        end do
        !$omp end parallel do
 
-       if ((lfroh .or. impurity)) then
+       if ((lfroh .or. impurity .or. neutral)) then
           allocate(m_eff_b(nlines))
           ! Signed effective mass: negative in the valence band, positive in
           ! the conduction band, and zero in the gap.  Filling by actual
@@ -1317,6 +1354,27 @@
           !$omp end parallel do
        end if
 
+       if (neutral) then
+          ! Erginsoy (1950) neutral-impurity scattering:
+          ! 1/tau = 20 eps_r eps0 N_neutral hbar^3 / (e^2 m*^2).
+          ! This is an elastic short-range channel external to DFPT EPA and is
+          ! opt-in via the "-neutral" suffix; it is never added by default.
+          !$omp parallel do schedule(dynamic,1) default(shared) &
+          !$omp firstprivate(n_neutral, eps_r) private(i, mb, factor)
+          do mb = 1, ncur
+             do i = 1, nlines
+                if (abs(m_eff_b(i)) > 0.d0 .and. abs(n_neutral) > 0.d0) then
+                   factor = 20.d0*abs(n_neutral)*eps_r*epsnought_si &
+                          & * (h_planck_si/tpi)**3
+                   factor = factor / (electron_si**2 * &
+                          & (abs(m_eff_b(i))*electronmass_si)**2)
+                   invtau_neutral(i,mb) = invtau_neutral(i,mb) + factor
+                endif
+             end do
+          end do
+          !$omp end parallel do
+       end if
+
        write(6,*) "calculating tau"
        !$omp parallel do default(shared) private(i, nu, mb)
        do mb = 1, ncur
@@ -1325,6 +1383,7 @@
                 tau(i,mb) = tau(i,mb) + invtau(nu,i,mb)
              end do
              if (impurity) tau(i,mb) = tau(i,mb) + invtau_imp(i,mb)
+             if (neutral) tau(i,mb) = tau(i,mb) + invtau_neutral(i,mb)
              if (alloy) tau(i,mb) = tau(i,mb) + invtau_alloy(4,i)
              if (tau(i,mb) > 1e-5) then
                 tau(i,mb) = one / tau(i,mb)
@@ -1344,7 +1403,8 @@
        mb = m - mb0 + 1
        tau_mid(1:nlines) = tau(1:nlines, mb)
        if (allocated(invtau_mid)) invtau_mid(:,1:nlines) = invtau(:,1:nlines, mb)
-       if (allocated(invtau_imp_mid)) invtau_imp_mid(1:nlines) = invtau_imp(1:nlines, mb)
+        if (allocated(invtau_imp_mid)) invtau_imp_mid(1:nlines) = invtau_imp(1:nlines, mb)
+        if (allocated(invtau_neutral_mid)) invtau_neutral_mid(1:nlines) = invtau_neutral(1:nlines, mb)
     end if
 
     write(6,*) "calculating transport distribution and moments"
@@ -1500,6 +1560,21 @@
        write(outfmt, '("(2f18.8, ", i0, "e18.8)")') 1
        do i = loc_min, loc_max
           write(file_unit,outfmt) mu(m), en(i), invtau_imp_mid(i)
+       end do
+       close(file_unit)
+    end if
+
+    if (neutral) then
+       file_unit=203
+       open(file_unit,file=trim(prefix)//'invtau_neutral.dat',form='formatted',&
+            status='unknown',err=101)
+       write(file_unit,'(A,e12.4,A)') "#neutral-impurity scattering rate in seconds^{-1}, n=",ntot(m),"m^{-3}"
+       write(file_unit,'(A)') "#Erginsoy model; n_neutral is input on line 9"
+       write(outfmt, '("(A1,2A18, ", i0, "A18)")') 1
+       write(file_unit,outfmt) "#", "mu (eV)", "E (eV)", ("P_neutral (s^{-1})",nu=1,1)
+       write(outfmt, '("(2f18.8, ", i0, "e18.8)")') 1
+       do i = loc_min, loc_max
+          write(file_unit,outfmt) mu(m), en(i), invtau_neutral_mid(i)
        end do
        close(file_unit)
     end if
@@ -1917,8 +1992,10 @@
     if (allocated(tau_mid))       deallocate(tau_mid)
     if (allocated(invtau_mid))    deallocate(invtau_mid)
     if (allocated(invtau_imp_mid)) deallocate(invtau_imp_mid)
+    if (allocated(invtau_neutral_mid)) deallocate(invtau_neutral_mid)
     if (allocated(invtau))       deallocate(invtau)
     if (allocated(invtau_imp))   deallocate(invtau_imp)
+    if (allocated(invtau_neutral)) deallocate(invtau_neutral)
     if (allocated(invtau_alloy)) deallocate(invtau_alloy)
     if (allocated(tau))          deallocate(tau)
     if (allocated(dos_u))      deallocate(dos_u)

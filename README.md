@@ -209,10 +209,10 @@ effective masses and 2D `loto_2d` are not yet included.
 | `300` | temperature in K (must be > 0) |
 | `6.5 6.51` | lowest and highest chemical potential in eV; an optional third number is a conduction-band scissor shift in eV |
 | `2` | number of chemical potential samples; an optional second number sets a fixed signed carrier density in m^-3 (positive n-type, negative p-type) |
-| `imp` | scattering mechanisms: `crta` (constant relaxation time), `eph` (intrinsic el-ph), `tf-eph` (Thomas-Fermi-screened el-ph), or `imp` (TF-screened el-ph + ionized impurity). Append `-alloy` (`eph-alloy`, `tf-eph-alloy`, `imp-alloy`) to add M-A/F alloy scattering; CRTA cannot be combined with alloy. |
+| `imp` | scattering mechanisms: `crta` (constant relaxation time), `eph` (intrinsic el-ph), `tf-eph` (Thomas-Fermi-screened el-ph), or `imp` (TF-screened el-ph + Brooks-Herring ionized impurity). Append `-alloy` (`eph-alloy`, `tf-eph-alloy`, `imp-alloy`) to add M-A/F alloy scattering, and/or `-neutral` (`imp-neutral`, `imp-alloy-neutral`, `eph-neutral`) for opt-in Erginsoy neutral-impurity scattering. CRTA cannot be combined with alloy or neutral. |
 | `39.14770475` | primitive unit-cell volume in Ang^3. The per-atom volume is `a0^3/8 = volume/2` and the conventional cubic-cell volume is `a0^3 = 4*volume` for the two-atom primitive diamond cell. Electron alloy rates use `a0^3/8`; hole rates use the figure-consistent `a0^3` normalization described below. |
 | (blank) or `prefix.dyn1.froh` | `.froh` filename; leave blank to omit the Frohlich correction |
-| `0.0 14.323856554` | impurity density (m^-3) and averaged dielectric constant; required for `tf-eph` and `imp`. Set `n_imp=0` for charge neutrality. When a `.froh` file is given, `eps_r=0` is accepted as a placeholder and the dielectric constant from `.froh` is used |
+| `0.0 14.323856554 [n_neutral]` | ionized-impurity density (m^-3), dielectric constant, and optional neutral-impurity density (m^-3); required for `tf-eph`, `imp`, and `-neutral` modes. Set `n_imp=0` for charge neutrality; omitted `n_neutral` means zero. When a `.froh` file is given, `eps_r=0` is accepted as a placeholder and the dielectric constant from `.froh` is used |
 | `0.05 [parameter_set]` (`-alloy` modes) | Ge mole fraction `x_Ge` in `[0,1]`, optionally followed by an alloy parameter-set label: `published` (default; PRB 75 no-SOC hole fit + PRL 97 electron fit), `published-soc` (PRB 75 SOC-on hole fit for comparison), `r2scan-raw` (alias `r2scan`, `r2scan-relaxed`; relaxed 64-atom HGH r2SCAN raw N*dE fit), or `r2scan-aligned` (relaxed 64-atom aligned fit). Place this line immediately after line 8 for `eph-alloy`, or after line 9 for `tf-eph-alloy`/`imp-alloy`. Requires scalar spin degeneracy `gs=2` (SOC off). |
 
 If line 5 contains a second number (fixed carrier density), one chemical
@@ -267,6 +267,28 @@ install the relaxed 64-atom r2SCAN hole fit; n-type alloy channels remain the
 published PRL 97 values. See
 [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md) section 7.
 
+#### External impurity channels (AMSET-style, opt-in)
+
+The existing `imp` mode is the Brooks-Herring ionized-impurity channel
+(Thomas-Fermi screening from the energy-dependent DOS, fixed `n_imp` or
+charge-neutrality density) and is additive to the DFPT EPA rate; it is not
+enabled in `eph`/`tf-eph` modes.  This is the same physical role as the
+AMSET `IMP` channel, but EPIC STAR keeps the DFPT EPA electron-phonon rate
+instead of replacing it with AMSET's analytical deformation-potential terms.
+
+The optional `-neutral` suffix adds the Erginsoy (1950) neutral-impurity
+rate
+\[
+\tau_{\rm neutral}^{-1} = \frac{20\,\epsilon_r\epsilon_0 N_{\rm neutral}\hbar^3}{e^2 m^{*2}},
+\]
+with \(m^*\) from the energy-dependent effective mass table and
+\(N_{\rm neutral}\) as the optional third number on line 9.  It is added
+with `1/tau_total = sum_i 1/tau_i` only when `-neutral` is present, so it can
+never double-count the periodic-DFPT phonon rate.  It is a scalar
+effective-mass approximation, not an ab-initio defect calculation;
+`scripts/validate_neutral_impurity.py` checks the SI prefactor against an
+independent implementation.
+
 ### Output files and conventions
 
 `epic.x` generates `prefix.epic.g2` (generalized Eliashberg function),
@@ -276,7 +298,8 @@ published PRL 97 values. See
 
 - `prefix.ncarrier.dat`: positive electron and hole concentrations in m^-3
 - `prefix.tau.dat`, `prefix.invtau.dat`, (for `imp`) `prefix.invtau_imp.dat`,
-  and (for `-alloy` modes) `prefix.invtau_alloy.dat`
+  (for `-neutral` modes) `prefix.invtau_neutral.dat`, and (for `-alloy`
+  modes) `prefix.invtau_alloy.dat`
 - `prefix.TFlength.dat` (for `tf-eph`/`imp`): Thomas-Fermi and Debye lengths
 - `prefix.sigma.dat`, `prefix.Seebeck.dat`, `prefix.PF.dat`,
   `prefix.mobility.dat`, `prefix.kappa.dat`

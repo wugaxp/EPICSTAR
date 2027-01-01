@@ -377,14 +377,18 @@ Several things in this input changed or are easy to overlook:
   n-type, negative p-type); line 5 then forces `nmu=1`.
 - Line 6 is `crta`, `eph`, `tf-eph`, or `imp`. Append `-alloy`
   (`eph-alloy`, `tf-eph-alloy`, `imp-alloy`) to add elastic
-  Murphy-Armando/Fahy alloy scattering. CRTA cannot be combined with alloy.
+  Murphy-Armando/Fahy alloy scattering and/or `-neutral` (`imp-neutral`,
+  `imp-alloy-neutral`, `eph-neutral`) for opt-in Erginsoy neutral-impurity
+  scattering. CRTA cannot be combined with alloy or neutral.
 - Line 8 is the `.froh` filename for polar materials or a blank line. If the
   corresponding `prefix.dyn1.froh.qdir` and `prefix.epic.qdir` exist, the
   direction-resolved Fröhlich path is used and `epic.invq2` is ignored.
-- Line 9 (`n_imp eps_r`) is required for `tf-eph` and `imp`; use
-  `n_imp=0` for charge-neutral impurity density. When a `.froh` file is
-  supplied, `eps_r=0` may be used as a placeholder and the dielectric
-  constant from the `.froh` file is used after it is read.
+- Line 9 (`n_imp eps_r [n_neutral]`) is required for `tf-eph`, `imp`, and
+  `-neutral`; use `n_imp=0` for charge-neutral ionized-impurity density.
+  The optional third number is the neutral-impurity density (m^-3); omitting
+  it keeps old two-value inputs unchanged. When a `.froh` file is supplied,
+  `eps_r=0` may be used as a placeholder and the dielectric constant from
+  the `.froh` file is used after it is read.
 - For `-alloy` modes add one line containing the Ge mole fraction `x_Ge` in
   `[0,1]`, optionally followed by an alloy parameter-set label, immediately
   after line 8 (`eph-alloy`) or after line 9 (`tf-eph-alloy`/`imp-alloy`).
@@ -656,7 +660,10 @@ result, not as a pure r2SCAN DFPT calculation. A pure r2SCAN phonon
   positive hole concentration `n_h` (all in m^-3).
 - `prefix.tau.dat` and `prefix.invtau.dat` (SMRTA modes only): scattering
   lifetime and mode-resolved rates.
-- `prefix.invtau_imp.dat` (`imp` mode only): impurity scattering rates.
+- `prefix.invtau_imp.dat` (`imp` mode only): Brooks-Herring ionized-impurity
+  rates (AMSET-style external channel).
+- `prefix.invtau_neutral.dat` (`-neutral` modes): Erginsoy neutral-impurity
+  rates, computed with the optional `n_neutral` on line 9.
 - `prefix.invtau_alloy.dat` (`-alloy` modes): elastic M-A/F alloy rates
   (`P_intra`, `P_inter_g`, `P_inter_f`, `P_total`) in s^-1.
 - `prefix.TFlength.dat` (`tf-eph`/`imp`): Thomas-Fermi and Debye screening

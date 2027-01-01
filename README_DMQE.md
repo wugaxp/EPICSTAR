@@ -158,7 +158,8 @@ the condensed sequence is:
    where the optional carrier density is signed (positive n-type, negative
    p-type). Line 6 is `crta`, `eph`, `tf-eph`, or `imp`; append `-alloy`
    (`eph-alloy`, `tf-eph-alloy`, `imp-alloy`) to add elastic
-   Murphy-Armando/Fahy alloy scattering. For `-alloy` modes add one line
+   Murphy-Armando/Fahy alloy scattering and/or `-neutral`
+   (`imp-neutral`, `imp-alloy-neutral`) for opt-in Erginsoy neutral-impurity scattering. For `-alloy` modes add one line
    containing `x_Ge` in `[0,1]`, optionally followed by a parameter-set label
    (`published` default, `published-soc`, `r2scan-raw`/`r2scan`/`r2scan-relaxed`,
    or `r2scan-aligned`), immediately after line 8 (`eph-alloy`) or after line 9
@@ -171,8 +172,9 @@ the condensed sequence is:
    experiment; electron rates keep `a0^3/8`.
    Line 8 is the optional `.froh` filename. If the matching
    `prefix.dyn1.froh.qdir` and `prefix.epic.qdir` files exist, the
-   direction-resolved Fröhlich rate is selected automatically. Line 9 provides `n_imp eps_r`
-   for `tf-eph` and `imp`; when a `.froh` file supplies `eps_r`, a
+   direction-resolved Fröhlich rate is selected automatically. Line 9 provides `n_imp eps_r [n_neutral]`
+   for `tf-eph`, `imp`, and `-neutral`; the optional third number is the
+   neutral-impurity density. When a `.froh` file supplies `eps_r`, a
    `0.0 0.0` placeholder is accepted. The energy step in `epic.in` must
    equal the BoltzTraP step `0.0002*rytoev` in eV (negative valence,
    positive conduction); `tau.epic` checks this. Alloy rates are written to
