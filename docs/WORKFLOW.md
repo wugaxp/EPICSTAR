@@ -471,6 +471,11 @@ Requirements and limits:
 - Direct m_eff is an energy-bin scalar approximation; the legacy `curv`
   tensor remains the default for polar/impurity production until the direct
   mass is converged.
+- Spinor/SOC inputs are **rejected by default** in `--onsager` mode:
+  Fourier interpolation of individually Kramers-degenerate bands is not
+  production-validated (it can distort the velocity tensor).  Use the
+  BoltzTraP/TETRA route for SOC; `--onsager-allow-spinor` is an explicit
+  experimental opt-in.
 - The direct carrier density above a band edge is more sensitive to the
   interpolation than BoltzTraP's `lpfac` Fourier grid. In the Si benchmark
   (24^3 NSCF, fixed carrier density 1e23 m^-3, intrinsic e-ph) direct
@@ -638,11 +643,25 @@ result, not as a pure r2SCAN DFPT calculation. A pure r2SCAN phonon
 3. `qe2boltz-epic.py` detects `with spin-orbit` output, writes
    `prefix.energyso`, and writes spinor band energies in `--epa-eig`.
    `--soc` can force spinor handling if a custom output lacks the marker.
-4. Set `gs=1` in `tau.epic.x` input.
+4. Set `gs=1` in `tau.epic.x` input. `tau.epic.x` warns if `energyso` is
+   present with `gs != 1`, or if scalar `energy` is present with `gs=1`.
 5. For non-magnetic SOC, time-reversed star expansion is valid; for magnetic
    SOC runs the converter uses QE's per-operation `t_rev` flags (no option
    needed) and `epic.x` passes the `t_rev` flags from `epa.k` to the
    symmetrization.  Verify the k-point matching against the actual `epa.k`.
+6. Run the SOC validator before production:
+
+   ```bash
+   python scripts/validate_soc.py --nscf-out nscf.out \
+       --epa-eig fr00.epa.eig --reference-eig reference/fr00.epa.eig \
+       --energyso fr00.energyso --tau-input tau_eph.in \
+       --epic-g2 fr00.epic.g2 --reference-g2 reference/fr00.epic.g2
+   ```
+
+   It checks `soc/noncolin` detection, Kramers pair splittings (non-magnetic
+   runs), spinor `nelec`/`nbnd`, external eigenvalue star expansion, the
+   `.energyso` k count, the `tau.epic.x` spin degeneracy and optional
+   reference `.epa.eig`/`.epic.g2` files.
 
 ## 6. Output files and conventions
 

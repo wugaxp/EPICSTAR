@@ -595,8 +595,11 @@ system size; run the target GaAs/polar case with `OMP_NUM_THREADS=1` and
   [`ALLOY_R2SCAN_SUPERCELL.md`](ALLOY_R2SCAN_SUPERCELL.md) sections 6.8-6.9.
 - **Full SOC production runs require fully relativistic pseudopotentials.**
   Converter SOC/noncollinear handling and `epic.x`/`tau.epic.x` `nspin=4`
-  paths are implemented and smoke/coverage-tested; the current Si scalar
-  smoke did not exercise a full SOC DFPT calculation.
+  paths are implemented and now validated against matched fully-relativistic
+  FR-LDA SOC-on endpoints (Kramers pairs, 13824-point external eigenvalues,
+  `nspin=4` `epa.k`, and `tau` `gs=1` mobility; see §1.8).  QE 8 still
+  rejects noncollinear meta-GGA, so r2SCAN+SOC production uses the documented
+  FR-LDA correction transfer.
 - **Magnetic time reversal.** `--epa-eig` expands `k -> -k` for non-magnetic
   systems and uses QE's per-operation `t_rev` flags for magnetic ones
   (detected automatically).  Collinear magnetic LSDA is still merged into one
@@ -671,7 +674,8 @@ Onsager spectral route in addition to the patched BoltzTraP path:
   uses them instead of `PREFIX.transdos`/`sigxx`/`curv`; legacy 8-line inputs
   and the BoltzTraP route are unchanged when the onsager files are absent.
 - The direct path rejects non-uniform k paths and collinear LSDA (two spin
-  channels); SOC/noncollinear scalar-equivalent inputs are accepted.
+  channels); spinor/SOC inputs are rejected by default and require the
+  experimental `--onsager-allow-spinor` opt-in (see §1.8).
 
 Si benchmark cross-validation (24^3 NSCF, 1e23 m^-3 fixed density, intrinsic
 `eph`):
@@ -727,3 +731,42 @@ Added in this round:
   and has no AMSET numerical benchmark installed here.  The neutral model
   is a scalar effective-mass Erginsoy approximation, not an ab-initio
   defect calculation.
+
+
+### 1.8 Spinor/SOC production validation
+
+Validated against the matched fully-relativistic PZ/LDA FR-on Si endpoint
+(`soc_effect_literature/x000_fr_lip_on`, 300 K, q=4^3, nk=4^3, 24^3 NSCF):
+
+- QE output: 413 irreducible k points, 48 symmetry operations, `noncolin` +
+  `spin-orbit` markers, 8 electrons, 16 spinor bands; the converter reports
+  `soc=True, noncolin=True` and Kramers pair maximum splitting 0.0 eV.
+- `qe2boltz-epic.py --epa-eig` expands to 13824 k points x 16 bands; the
+  generated `fr00.epa.eig` is identical (0.0 eV in every band) to the
+  reference file, and the written `.energyso` has 413 k headers / 6608
+  eigenvalues with `nelec=8.0`.
+- Current `epic.x` on the `nspin=4` `fr00.epa.k` completes all 8 q points
+  and writes `epic.g2` matching the reference numerically to 1e-8 absolute
+  (1.3e-6 relative).
+- Current `tau.epic.x` with `gs=1` on the reference spinor spectra reproduces
+  the published endpoint mobilities: electron 0.1929 m^2/Vs (1929 cm^2/Vs),
+  hole 0.1548 m^2/Vs (1548 cm^2/Vs), with isotropic cubic tensors
+  (off-diagonal ~1e-17).
+- `scripts/validate_soc.py` checks parser flags, Kramers pairs, spinor
+  `nelec/nbnd`, `epa.eig` star expansion/reference comparison, `.energyso`
+  k count, `tau` `gs=1`, and optional `epic.g2` reproduction.
+- `tau.epic.x` now emits warnings when `energyso` is present but `gs != 1`,
+  or scalar `energy` is present with `gs=1`, preventing silent spinor DOS
+  double counting.
+- Direct Onsager spectra are rejected by default for spinor/SOC inputs:
+  Fourier interpolation of individually degenerate Kramers bands produced a
+  non-cubic off-diagonal velocity tensor and mobilities (1576 e / 1910 h
+  cm^2/Vs vs 1929/1548 from BoltzTraP) in the same endpoint.  The
+  experimental `--onsager-allow-spinor` flag exists only for diagnostics;
+  production SOC should use the default BoltzTraP/TETRA route.
+
+Remaining SOC boundaries: QE 8 noncollinear meta-GGA is not available;
+fully-relativistic pseudopotentials are mandatory; magnetic noncollinear
+runs use QE `t_rev` flags but were not production-benchmarked here; the
+existing FR-LDA SOC transfer to r2SCAN remains a hybrid correction, not a
+direct noncollinear r2SCAN calculation.

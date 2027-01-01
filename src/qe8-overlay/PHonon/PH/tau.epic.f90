@@ -154,6 +154,7 @@
     logical                                 :: lfroh,thomasfermi, impurity, fixed_imp, fixed_n
     logical                                 :: qdir_mode, qdir_file_exists, qdir_marker
     logical                                 :: alloy, neutral
+    logical                                 :: has_energyso, has_energy
     integer                                 :: file_unit, file_unit2
     integer                                 :: io
     integer                                 :: i, j, ii, jj, nu          ! general counter
@@ -425,6 +426,15 @@
     if (trim(prefix) .NE. '') then
        prefix=trim(prefix)//'.'
     end if
+    inquire(file=trim(prefix)//'energyso', exist=has_energyso)
+    inquire(file=trim(prefix)//'energy', exist=has_energy)
+    if (has_energyso .and. abs(gs - 1.0d0) > 1.0d-8) then
+       write(0,'(A)') 'WARNING: spinor/LSDA energyso file present but gs != 1; ' // &
+            'use gs=1 for spinor/SOC (both Kramers partners are in transdos)'
+    else if (has_energy .and. .not. has_energyso .and. abs(gs - 1.0d0) < 1.0d-8) then
+       write(0,'(A)') 'WARNING: scalar energy file without energyso but gs=1; ' // &
+            'check whether spinor/SOC data should use gs=1 and energyso'
+    endif
     !-------------------------------------------!
     ! choose BoltzTraP energy spectra or direct Onsager spectra
     !-------------------------------------------!

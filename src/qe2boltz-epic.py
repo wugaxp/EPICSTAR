@@ -245,10 +245,10 @@ def parse_qe_output(fname_pw: Path):
             i = j - 1
         elif "------ SPIN" in line:
             spin = True
-        elif "with spin-orbit" in line:
+        elif re.search(r"with\s+spin[\s-]*orbit", line, re.I):
             soc = True
             noncolin = True
-        elif "Noncollinear calculation" in line:
+        elif re.search(r"Noncollinear\s+calculation", line, re.I):
             noncolin = True
         i += 1
 
@@ -291,6 +291,66 @@ def parse_qe_output(fname_pw: Path):
         "soc": soc,
         "noncolin": noncolin,
     }
+
+
+def validate_spinor_data(data):
+    """Check spinor/SOC consistency of parsed QE data.
+
+    In a noncollinear/SOC calculation every QE Kohn-Sham state is a
+    two-component spinor and carries one electron (not two).  Non-magnetic
+    time-reversal symmetry makes the eigenvalues at each k point doubly
+    degenerate (Kramers pairs); a large pair splitting usually means either
+    a magnetic run or a malformed/incorrectly parsed output was passed as
+    spin-orbit data.  Return a JSON-serialisable diagnostic dictionary.
+    """
+    spinor = bool(data.get("soc") or data.get("noncolin"))
+    diag = {
+        "spinor": spinor,
+        "soc": bool(data.get("soc")),
+        "noncolin": bool(data.get("noncolin")),
+        "magnetic": bool(data.get("magnetic")),
+        "nbnd": int(data.get("nbnd", 0)),
+        "nelec": float(data.get("nelec", 0.0)),
+    }
+    if not spinor:
+        return diag
+    nbnd = int(data["nbnd"])
+    nelec = float(data["nelec"])
+    diag["kramers_checked"] = not bool(data.get("magnetic"))
+    diag["kramers_max_split_eV"] = None
+    diag["kramers_ok"] = None
+    if nelec < -1.0e-6 or nelec > nbnd + 1.0e-6:
+        raise ValueError(
+            f"spinor/SOC data has nelec={nelec:g} outside [0, nbnd={nbnd}]; "
+            "for spinor data each band carries one electron"
+        )
+    if nbnd % 2:
+        diag["kramers_ok"] = False
+        print(
+            f"WARNING: spinor/SOC data has odd nbnd={nbnd}; a complete "
+            "non-magnetic calculation has Kramers pairs (even nbnd)",
+            file=sys.stderr,
+        )
+        return diag
+    if not diag["kramers_checked"]:
+        return diag
+    max_split = 0.0
+    for block in data["energy"]:
+        es = sorted(float(x) for x in block)
+        for i in range(0, len(es) - 1, 2):
+            max_split = max(max_split, abs(es[i + 1] - es[i]))
+    max_split *= rydberg
+    diag["kramers_max_split_eV"] = max_split
+    diag["kramers_ok"] = max_split <= 5.0e-3
+    if not diag["kramers_ok"]:
+        print(
+            f"WARNING: non-magnetic spinor/SOC eigenvalues have Kramers "
+            f"pair splitting {max_split:.6g} eV (> 5 meV); check that the "
+            "run is non-magnetic and that the pseudopotential is fully "
+            "relativistic",
+            file=sys.stderr,
+        )
+    return diag
 
 
 def write_epa_eig(path: Path, data, nbnd_exclude: int = 0, include_time_reversal: bool = True):
@@ -452,7 +512,8 @@ def _uniform_grid(records, tol=2.0e-4):
 
 def _direct_spectral_files(outdir: Path, prefix: str, nscf: Path,
                            g2_file: Path, nbnd_exclude: int,
-                           include_time_reversal: bool = True, refine: int = 4):
+                           include_time_reversal: bool = True, refine: int = 4,
+                           allow_spinor: bool = False):
     """Write direct Onsager DOS, velocity-squared DOS and effective mass.
 
     This is the fallback/validation route that does not call BoltzTraP.  It
@@ -464,6 +525,12 @@ def _direct_spectral_files(outdir: Path, prefix: str, nscf: Path,
     same file format and normalization as ``prefix.transdos``/``prefix.sigxx``.
     """
     data = parse_qe_output(nscf)
+    if (data["soc"] or data["noncolin"]) and not allow_spinor:
+        raise ValueError(
+            "direct Onsager spectra are not validated for spinor/SOC data; "
+            "use the default BoltzTraP/TETRA route, or pass "
+            "--onsager-allow-spinor to accept the experimental direct path"
+        )
     records = _symmetry_records(data, include_time_reversal=include_time_reversal)
     e_grid, shape = _uniform_grid(records)
     n1, n2, n3, nbnd = e_grid.shape
@@ -745,6 +812,12 @@ def main(argv=None):
              "(no BoltzTraP run needed; requires prefix.epic.g2)",
     )
     parser.add_argument(
+        "--onsager-allow-spinor",
+        action="store_true",
+        help="allow the experimental direct Onsager spectra for spinor/SOC data "
+             "(not validated; default BoltzTraP/TETRA is recommended for SOC)",
+    )
+    parser.add_argument(
         "--epic-g2",
         type=Path,
         default=None,
@@ -769,6 +842,20 @@ def main(argv=None):
     if args.soc:
         data["soc"] = True
         data["noncolin"] = True
+    data["spinor_diagnostics"] = validate_spinor_data(data)
+    if data["spinor_diagnostics"]["spinor"]:
+        d = data["spinor_diagnostics"]
+        if d["kramers_checked"]:
+            print(
+                f"SOC/spinor: nelec={d['nelec']:g}, nbnd={d['nbnd']}, "
+                f"Kramers max split={d['kramers_max_split_eV']:.3e} eV "
+                f"({'OK' if d['kramers_ok'] else 'WARNING'})"
+            )
+        else:
+            print(
+                f"SOC/spinor (magnetic): nelec={d['nelec']:g}, "
+                f"nbnd={d['nbnd']}; Kramers pair check skipped"
+            )
     nbnd_exclude = args.nbnd_exclude
     if nbnd_exclude < 0 or nbnd_exclude >= data["nbnd"]:
         raise ValueError("nbnd_exclude must be in [0, nbnd-1]")
@@ -799,6 +886,7 @@ def main(argv=None):
             odir, args.prefix, args.nscf_out, g2, nbnd_exclude,
             include_time_reversal=not args.no_time_reversal,
             refine=args.onsager_refine,
+            allow_spinor=args.onsager_allow_spinor,
         )
 
     spin = bool(data["spin"] and not data["soc"] and not data["noncolin"])

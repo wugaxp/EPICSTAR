@@ -38,7 +38,10 @@ See [`README_DMQE.md`](README_DMQE.md) for the exact NVHPC/CUDA/MKL build
 commands, BoltzTraP patches, and binary installation notes. The QE 8 overlay
 adds `epic.x`, `tau.epic.x`, and `frohlich.x`; supports fixed-occupation EPA;
 and includes the converter and external-eigenvalue path for mixed-functional
-(e.g. PBE DFPT + r2SCAN bands), VCA, and SOC workflows.
+(e.g. PBE DFPT + r2SCAN bands), VCA, and SOC workflows. SOC runs are checked
+with `scripts/validate_soc.py`; direct Onsager spectra require
+`--onsager-allow-spinor` for spinor/SOC input (experimental; BoltzTraP is the
+production SOC route).
 
 ### Upstream QE 6.3 / BoltzTraP 1.2.5 reference build
 

@@ -209,6 +209,14 @@ the condensed sequence is:
   Because QE 8 rejects noncollinear meta-GGA, SOC validation uses matched
   fully-relativistic LDA/PBE endpoints; see
   [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md).
+  The converter now runs a Kramers/`nelec`/`nbnd` diagnostic for every
+  spinor/SOC input, and `tau.epic.x` warns when `energyso` is present with
+  `gs != 1` (or scalar `energy` with `gs=1`).  Use
+  `scripts/validate_soc.py --nscf-out ... --epa-eig ... --energyso ...
+  --tau-input ...` before production.  The optional direct Onsager route
+  rejects spinor/SOC inputs by default; `--onsager-allow-spinor` is an
+  experimental opt-in because Fourier interpolation of degenerate spinor
+  bands is not yet production-validated (use BoltzTraP/TETRA for SOC).
 
 ## GPU acceleration and performance
 
@@ -408,4 +416,6 @@ auto-detects these files and uses the direct spectral route; otherwise the
 patched BoltzTraP files remain the default.  The Si benchmark fixed-doping
 mobility agrees with BoltzTraP to -5.7 % (0.1481 vs 0.1571 m^2/Vs), while
 fixed-mu carrier density near the band edge is more interpolation-sensitive
-(+62 % at 6.5 eV).  See `docs/WORKFLOW.md` Step 9 and `docs/AUDIT.md` §1.6.
+(+62 % at 6.5 eV).  The direct path is scalar-input only by default; spinor/SOC
+inputs require the experimental `--onsager-allow-spinor` option and are not
+validated for production.  See `docs/WORKFLOW.md` Step 9 and `docs/AUDIT.md` §1.6.
