@@ -114,9 +114,11 @@ def main(argv=None):
         ("analytical_transport_validation", "validate_analytical_transport.py"),
         ("cross_code_self_test", "cross_code_benchmark.py"),
         ("q2d_validation", "validate_q2d.py"),
+        ("q2d_wavefunction_validation", "q2d_dipolar.py"),
     ):
         cmd = [py, str(HERE / script)]
-        if name in ("cross_code_self_test", "q2d_validation"):
+        if name in ("cross_code_self_test", "q2d_validation",
+                    "q2d_wavefunction_validation"):
             cmd.append("--self-test")
         checks.append(run_one(name, cmd, args.timeout))
 

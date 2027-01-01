@@ -233,6 +233,15 @@ Keldysh scattering integral separately, and `frohlich.x` uses the q=0
 dynamical-matrix modes (TO eigenvectors) rather than a full 2D LO-TO
 branch.  See `docs/VALIDATION_AND_ROADMAP.md` §5 for the equations,
 validation and remaining boundaries.
+branch.  The wavefunction-resolved side is provided by
+`scripts/q2d_dipolar.py`: it reads QE `prefix.save` wavefunctions and a QE
+`dyn.xml`, evaluates atom-resolved `M`/`S` overlaps and the Q2D vertex, and
+can update the per-mode `S^2` column of a `.froh.q2d` table
+(`--update-q2d`); its reference 2D Keldysh integral is
+`q2d_rate_2d_parabolic` and its generic periodic-grid form is
+`keldysh_rate_2d_grid`.  This is the no-Wannier path used for the MoS2 and
+graphane(-like) wavefunction validation; it does not replace the Fortran
+Gaussian EPA production path.
 
 #### `tau.epic.x`
 

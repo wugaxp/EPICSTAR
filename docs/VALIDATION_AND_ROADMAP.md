@@ -302,20 +302,23 @@ analytic 3D rate.  `q2d_s2` is the current out-of-plane `S^2` hook (default
 
 ### 5.4 Practical boundary of the current implementation
 
-The present `lfroh_2d`/`.froh.q2d` path is a **q→0 long-wavelength
+The Fortran `lfroh_2d`/`.froh.q2d` path is a **q→0 long-wavelength
 completion** using the q=0 Gamma dynamical-matrix modes (TO eigenvectors)
 and the existing band-overlap (`M≈δ`) approximation.  It includes the
 in-plane \(\alpha^{2D}\) screening only at q=0 (the denominator is 1) and
-has a scalar `q2d_s2` hook for the out-of-plane term; it does **not** yet
-compute band-resolved \(M_{\kappa mn}\)/\(S_{\kappa mn}\) overlaps from
-QE wavefunctions, does not evaluate a dense q-resolved 2D Keldysh kernel in
-`tau.epic.x`, and does not replace the full q-grid DFPT values.  It must
-therefore be reported as a long-wavelength Q2D completion, not as a
-quantitative reproduction of the paper's MoS2/graphane mobility curves.
-The remaining work is exactly stages 2 and 4 above: direct QE-wavefunction
-\(M/S\) (or an equivalent no-Wannier coarse-grid overlap), followed by a
-q-resolved 2D scattering kernel and vacuum-height/Coulomb-truncation
-convergence tests.
+uses the table `s2` column for the out-of-plane term.
+
+A separate no-Wannier Python sidecar, `scripts/q2d_dipolar.py`, now provides
+the wavefunction-resolved part of stage 2: it reads QE `save` wavefunctions
+and `dyn.xml`, evaluates atom-resolved \(M_{\kappa mn}\) and
+\(S_{\kappa mn}\), sums the Q2D vertex over in-plane \(G_\parallel\), and
+can update the per-mode `S^2` values in `.froh.q2d` (which `epic.x` consumes).
+It also implements the exact parabolic 2D Keldysh integral and a generic
+periodic-band q-grid scattering integral (`keldysh_rate_2d_grid`) for stage
+4 validation.  The Fortran `tau.epic.x` transport grid does not yet call
+the q-resolved Python kernel; therefore the mobile-carrier results in
+`epic.x`/`tau.epic.x` remain the Gaussian-EPA q→0 completion, not a full
+q-resolved MoS2/graphane transport calculation.  This boundary is explicit.
 
 ### 5.5 Local validation of the Q2D path
 
@@ -328,10 +331,43 @@ convergence tests.
 | `epic.x` with a Q2D table on the same `epa.k` | exit 0; q2d read and `g2` changed as expected; baseline separated |
 | `epic.x` MPI (`mpirun -np 2`) with Q2D table | exit 0; q2d reduction path completes |
 | `tau.epic.x` with `<frohname>.q2d` and matching production transport files | exit 0; prints `q2d table detected: Q2D correction is already in epic.g2; no analytic 3D Frohlich rate added` |
-| `scripts/run_validation_suite.py --tool-dir /home/wug/QE-dm/bin` | PASS 5, FAIL 0, SKIP 7 (data-dependent validators) |
+| `scripts/run_validation_suite.py --tool-dir /home/wug/QE-dm/bin` | PASS 6, FAIL 0, SKIP 7 (data-dependent validators; see final run) |
 
 The GaAs benchmark is used only as a structural/format regression for the
 local Frohlich driver; it is a 3D test crystal, not a 2D Q2D benchmark.  The
-real 2D validation against MoS2/graphane and EPW/Wannier remains pending
-because those materials' wavefunctions/DFPT data and external code outputs
-are not in this local tree.  This distinction is intentional.
+wavefunction/overlap and Keldysh checks on a small MoS2 NSCF and a
+graphane-like C/H slab are reported in §5.6; full mobility comparisons with
+EPW/Wannier and the published MoS2/graphane curves still require a complete
+same-material DFPT/EPA dataset and external reference output.  This
+distinction is intentional.
+
+
+### 5.6 Wavefunction M/S and 2D Keldysh validation
+
+`scripts/q2d_dipolar.py --self-test` checks the plane-wave limit
+(`M(q=0)=1`, grid-averaged sign function for `S`) and the 2D parabolic
+Keldysh integral with and without `alpha2D` screening.  On local QE data
+(`/tmp/mos2_q2d`, a 3x3x1 non-SOC MoS2 NSCF plus the Gamma `ph.x` XML taken
+from the QE `epw_2D` test input), it gives:
+
+- slab geometry: area `8.789280 Ang^2`, effective height `16.999976 Ang`;
+- `alpha2D` trace: `16.277436 Ang` (in-plane `epsilon_inf ~ 7` in that run);
+- K-point band-13 overlaps at q=0: `M=[1,1,1]` and
+  `S=[0.88797, -0.16004, -0.06403]` for Mo/S/S atoms;
+- the corresponding Gamma `dyn.xml` has 9 modes and optical frequencies
+  `300.03, 300.03, 415.22, 468.94, 468.94, 524.40 cm^-1`.
+
+For the graphane-like C/H slab test (`C2H2`, 20 Ang vacuum, local QE SCF)
+the same reader gives `M(q=0)=[1,1,1,1]` and
+`S=[0.66427, -0.09528, -0.62956, -0.80148]`; this validates the
+wavefunction/FFT/sign implementation for a second 2D structure, not a
+DFPT mobility comparison to the published graphane curves.
+
+The exact parabolic 2D Keldysh reference (`q2d_rate_2d_parabolic`) is finite
+and decreases strongly when `alpha2D` is enabled; the generic periodic-grid
+form is `keldysh_rate_2d_grid`.  These are the direct implementation of
+stage 4; the current Fortran `tau.epic.x` production transport still uses
+the q→0 completion in `epic.g2` rather than calling the Python q-grid
+kernel.  Full MoS2/graphane mobility comparison against DFPT/EPW and the
+paper's Wannier-Fourier curves requires a complete 2D DFPT phonon/EPA
+dataset and remains explicitly open.

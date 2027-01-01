@@ -193,6 +193,27 @@ out-of-plane `S^2` factor (default 0).  This is a q→0 long-wavelength
 completion using the q=0 Gamma modes; band-resolved wavefunction `M/S`
 overlaps and a q-resolved 2D Keldysh scattering kernel remain open (see
 `VALIDATION_AND_ROADMAP.md` §5).
+**Wavefunction-resolved M/S and 2D Keldysh reference:**
+
+```bash
+python scripts/q2d_dipolar.py --probe-save --save prefix.save --band-v 13 --k-index 4
+python scripts/q2d_dipolar.py --template-q2d prefix.dyn1.froh.q2d \
+       --save prefix.save --dyn prefix.dyn1.xml
+python scripts/q2d_dipolar.py --update-q2d prefix.dyn1.froh.q2d \
+       --save prefix.save --dyn prefix.dyn1.xml --band-c 13 --k-index 4
+python scripts/q2d_dipolar.py --self-test
+```
+
+`q2d_dipolar.py` computes the atom- and band-resolved overlaps
+`M_{\kappa mn}`/`S_{\kappa mn}` directly from QE wavefunction files, sums
+the Q2D dipolar vertex over in-plane `G_parallel`, and provides the exact
+parabolic 2D Keldysh integral plus a generic periodic-band q-grid rate.
+`--update-q2d` writes the mode-level wavefunction `S^2` factors into the
+Q2D table consumed by `epic.x`; `frohlich.x`/`epic.x` then use those values
+without Wannier projection.  The Fortran production path still uses the
+q=0 completion; a full q-resolved 2D kernel inside `tau.epic.x` remains
+open and the Python reference is independent of the Fortran transport grid.
+
 
 ### Step 3 - SCF with empty bands
 

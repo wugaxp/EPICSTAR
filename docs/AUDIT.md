@@ -670,6 +670,12 @@ record:
   q=0 Gamma modes and does not yet implement band-resolved wavefunction
   `M/S` overlaps or a full q-resolved 2D Keldysh scattering kernel; see
   `docs/VALIDATION_AND_ROADMAP.md` §5.
+  The wavefunction sidecar `scripts/q2d_dipolar.py` was added and validated
+  on local MoS2 and graphane-like C/H QE saves (`M(q=0)=1`, nonzero `S`,
+  FFT norm; exact parabolic 2D Keldysh integral and periodic-grid kernel).
+  It can update the per-mode `S^2` column of `.froh.q2d`; Fortran
+  `epic.x`/`tau.epic.x` production transport still uses the Gaussian q=0
+  completion rather than calling the Python q-grid kernel.
 
 Validation performed:
 

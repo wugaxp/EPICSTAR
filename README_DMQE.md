@@ -162,6 +162,9 @@ the condensed sequence is:
    mode strengths; `q2d_s2` (default 0) is the out-of-plane `S^2` hook.  This is
    a long-wavelength completion, not a full q-resolved 2D Keldysh/M/S model;
    see `docs/VALIDATION_AND_ROADMAP.md` §5.
+   Wavefunction-resolved `M`/`S` and the exact 2D Keldysh integral are in
+   `scripts/q2d_dipolar.py`; `--update-q2d` fills the per-mode `S^2` values
+   in `.froh.q2d` from QE save wavefunctions before running `epic.x`.
 8. **`tau.epic.x`:** use the normal input. Line 2 is the spin degeneracy
    (`2` scalar; `1` LSDA or noncollinear/SOC). Line 5 is `nmu [n_carrier]`
    where the optional carrier density is signed (positive n-type, negative
