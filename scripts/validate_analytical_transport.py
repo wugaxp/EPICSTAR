@@ -6,8 +6,8 @@ Checks:
      e*tau/m* for a single parabolic band at several (T, n) points.
   2. The closed-form Fröhlich POP rate agrees with an independent numerical
      angular quadrature of the 1/q^2 Fermi golden rule.
-  3. The Brooks-Herring ionized-impurity rate agrees with an independent
-     numerical angular quadrature.
+  3. The Brooks-Herring ionized-impurity and isotropic piezoelectric rates
+     agree with independent numerical angular quadratures.
   4. Analytical mode rejects combination with DFPT EPA flags and produces
      finite, positive mobility in a representative mixed-channel calculation.
 """
@@ -121,6 +121,41 @@ def check_imp():
     return maxrel
 
 
+def numeric_piezo_rate(e_j, mass, temperature, p_c_m2, c_pa, eps_s, eps_h, beta2):
+    pref = (AT.E_CHARGE ** 2 * p_c_m2 ** 2 * AT.KB * temperature /
+            (AT.EPS0 ** 2 * eps_s ** 2 * c_pa))
+    k = math.sqrt(2.0 * mass * e_j) / AT.HBAR
+    mu = np.linspace(-1.0, 1.0, 200001)
+    q2 = 2.0 * k * k * (1.0 - mu)
+    ang = 2.0 * math.pi * AT._trapz(1.0 / (q2 + beta2), mu)
+    integ = mass * k / (AT.HBAR ** 2) * ang / (2.0 * math.pi) ** 3
+    return (2.0 * math.pi / AT.HBAR) * pref * integ
+
+
+def check_piezo():
+    m = 0.3 * AT.M0
+    p_c = 0.2
+    c_pa = 160.0e9
+    eps_s, eps_h = 11.7, 10.5
+    n = 1.0e22
+    T = 300.0
+    beta2 = AT.E_CHARGE ** 2 * n / (AT.EPS0 * eps_h * AT.KB * T)
+    maxrel = 0.0
+    for e_ev in (0.02, 0.05, 0.1):
+        an = AT._piezo_rate(np.array([e_ev * AT.EV]), m, T, p_c, c_pa,
+                            eps_s, eps_h, beta2)[0]
+        num = numeric_piezo_rate(e_ev * AT.EV, m, T, p_c, c_pa,
+                                 eps_s, eps_h, beta2)
+        rel = abs(an - num) / num
+        maxrel = max(maxrel, rel)
+        if not (an > 0.0 and math.isfinite(an)):
+            raise AssertionError("non-finite PIE rate")
+    print(f"PIE quadrature: max_rel={maxrel:.3e}")
+    if maxrel > 2.0e-3:
+        raise AssertionError("PIE analytic rate disagrees with angular quadrature")
+    return maxrel
+
+
 def check_mixed_and_exclusion():
     cfg = {
         "material": "test-mixed",
@@ -135,6 +170,7 @@ def check_mixed_and_exclusion():
         },
         "scattering": {
             "adp": {"deformation_potential_eV": 8.0, "elastic_constant_GPa": 160.0},
+            "piezo": {"piezo_constant_C_m2": 0.2, "elastic_constant_GPa": 160.0},
             "pop": {"frequency_eV": 0.05},
             "imp": {"n_imp_m3": 1.0e22},
             "neutral": {"n_neutral_m3": 1.0e19},
@@ -163,6 +199,7 @@ def main():
     check_constant_tau()
     check_pop()
     check_imp()
+    check_piezo()
     check_mixed_and_exclusion()
     print("analytical transport validation: PASS")
     return 0

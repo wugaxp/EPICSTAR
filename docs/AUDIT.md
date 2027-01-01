@@ -862,8 +862,10 @@ parameterization:
 - Implemented channels: scalar acoustic deformation potential (ADP), finite
   temperature Fröhlich polar optical (POP) with absorption/emission, Brooks-
   Herring ionized impurity (IMP) with Fermi-surface screening, Erginsoy
-  neutral impurity, and constant-potential alloy scattering using the same
-  volume/DOS convention as the `tau.epic.x constant` mode.
+  neutral impurity, constant-potential alloy scattering using the same
+  volume/DOS convention as the `tau.epic.x constant` mode, and an opt-in
+  isotropic scalar screened piezoelectric (PIE) channel (added in a follow-up
+  after the initial analytical mode).
 - Input is a self-contained JSON material config (bands with effective
   masses/valley degeneracy/edge offsets, dielectric constants, channel
   parameters, T and density arrays); output is JSON and optional CSV with
@@ -873,14 +875,16 @@ parameterization:
   mobility at 300/600 K and 1e16/1e20 m^-3 (max relative error 3.6e-4 from
   finite energy-grid integration); POP rate agrees with an independent
   4001-point angular quadrature at 20/50/100 meV to 3e-6; Brooks-Herring
-  rate agrees with independent quadrature to 3e-4; mixed-channel run returns
-  finite positive mobility; DFPT EPA combination is rejected.
+  rate agrees with independent quadrature to 3e-4; PIE rate agrees with
+  independent angular quadrature to 5.5e-6; mixed-channel run returns finite
+  positive mobility; DFPT EPA combination is rejected.
 - Boundary: the model is a screening/order-of-magnitude tool, not a
   replacement for DFPT EPA.  It assumes isotropic parabolic bands,
   intravalley-only channels, no wavefunction overlap, no piezoelectric (PIE)
-  channel, and no spinor/SOC reconstruction.  AMSET is not installed locally,
-  so the validation is against independent SI formulas/quadrature rather than
-  a direct AMSET numerical benchmark.
+  full-tensor piezoelectric scattering (only the opt-in isotropic scalar PIE
+  approximation is implemented), and no spinor/SOC reconstruction.  AMSET is
+  not installed locally, so the validation is against independent SI
+  formulas/quadrature rather than a direct AMSET numerical benchmark.
 
 
 ### 1.12 Cross-code validation and regression suite (P2 #10)
@@ -910,6 +914,26 @@ parameterization:
   the suite provides the manifest/parsing/probe infrastructure and skips
   unavailable references transparently.  EPW executable availability is
   probed but running a full EPW benchmark remains an explicit external step.
+
+### 1.13 Isotropic piezoelectric channel in analytical mode
+
+- Added opt-in `piezo`/`piezoelectric` channel to
+  `scripts/analytical_transport.py` with effective scalar coupling
+  `piezo_constant_C_m2`, elastic constant (or density + sound velocity), static
+  dielectric in the matrix element and high-frequency dielectric in free-
+  carrier screening.
+- Formula (SCREENED longitudinal acoustic approximation):
+  `Gamma_PIE(E) = e^2 p^2 kBT m* / (4*pi*eps0^2*eps_s^2*C*hbar^3*k) * log(1 + 4 k^2/beta^2)`,
+  with `beta^2 = e^2/(eps0*eps_h) * dn/dmu`.  It is a scalar isotropic
+  approximation to the cubic piezoelectric tensor and is separate from DFPT
+  EPA.
+- Validation (`scripts/validate_analytical_transport.py`, local): PIE analytic
+  rate agrees with a 200001-point independent angular quadrature of
+  `1/(q^2+beta^2)` at 20/50/100 meV to `5.5e-6` max relative difference; mixed
+  ADP+PIE+POP+IMP+neutral+alloy calculation returns finite positive mobility.
+- Boundary: no full anisotropic piezoelectric tensor orientation average;
+  GaAs/SiGe production remains on DFPT EPA; AMSET/Phoebe/Perturbo unavailable
+  locally for numerical cross-code comparison.
 
 ### 3.5 2027-01 MPI/I/O hardening (P1 #7 partial)
 

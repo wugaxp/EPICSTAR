@@ -140,20 +140,62 @@ def _band_dos_band_per_spin(E_abs, band):
     return out
 
 
+def _elastic_constant_pa(channel_cfg, channel_name):
+    """Elastic constant in Pa from GPa or density and sound velocity."""
+    if "elastic_constant_GPa" in channel_cfg:
+        c_pa = float(channel_cfg["elastic_constant_GPa"]) * 1.0e9
+    else:
+        if "density_kg_m3" not in channel_cfg or "sound_velocity_m_s" not in channel_cfg:
+            raise ValueError(
+                f"{channel_name} needs elastic_constant_GPa or "
+                "density_kg_m3 + sound_velocity_m_s"
+            )
+        rho = float(channel_cfg["density_kg_m3"])
+        vs = float(channel_cfg["sound_velocity_m_s"])
+        c_pa = rho * vs * vs
+    if not (math.isfinite(c_pa) and c_pa > 0.0):
+        raise ValueError(f"{channel_name} has invalid elastic constant")
+    return c_pa
+
+
 def _acoustic_rate(E_abs, bands, adp_cfg, temperature_K):
     """Return ADP rate [1/s] at absolute energies E_abs."""
     d_eV = float(_get_first(adp_cfg, ("deformation_potential_eV", "D_eV", "D")))
-    if "elastic_constant_GPa" in adp_cfg:
-        c_pa = float(adp_cfg["elastic_constant_GPa"]) * 1.0e9
-    else:
-        rho = float(adp_cfg["density_kg_m3"])
-        vs = float(adp_cfg["sound_velocity_m_s"])
-        c_pa = rho * vs * vs
-    if not (math.isfinite(d_eV) and c_pa > 0.0):
+    c_pa = _elastic_constant_pa(adp_cfg, "adp")
+    if not (math.isfinite(d_eV) and d_eV > 0.0):
         raise ValueError("invalid acoustic deformation potential parameters")
     d_j = d_eV * EV
     g_total = _band_dos_per_spin(E_abs, bands)
     return (2.0 * math.pi / HBAR) * (d_j * d_j * KB * temperature_K / c_pa) * g_total
+
+
+def _piezo_rate(E_kinetic, mass_kg, temperature_K, p_c_m2, c_pa,
+                 eps_s, eps_h, beta2):
+    """Isotropic screened piezoelectric acoustic rate [1/s].
+
+    Uses the long-wavelength longitudinal acoustic piezoelectric matrix
+    element with an effective scalar coupling ``p_eff`` (C/m^2), elastic
+    constant ``C=rho v_s^2`` (Pa), static dielectric ``eps_s`` for the
+    potential and ``eps_h`` for free-carrier screening.  This is a scalar
+    isotropic approximation to the full cubic piezoelectric tensor; it is
+    opt-in and documented as such.
+    """
+    if p_c_m2 <= 0.0 or c_pa <= 0.0:
+        raise ValueError("piezo requires positive piezo_constant and elastic constant")
+    if beta2 <= 0.0:
+        raise ValueError("piezo requires positive screening beta2")
+    out = np.zeros_like(E_kinetic, dtype=float)
+    pos = E_kinetic > 0.0
+    if not np.any(pos):
+        return out
+    e = E_kinetic[pos]
+    m = mass_kg
+    k = np.sqrt(2.0 * m * e) / HBAR
+    b = 4.0 * k * k / beta2
+    pref = (E_CHARGE ** 2 * p_c_m2 ** 2 * KB * temperature_K * m /
+            (4.0 * math.pi * EPS0 ** 2 * eps_s ** 2 * c_pa * HBAR ** 3 * k))
+    out[pos] = pref * np.log1p(b)
+    return out
 
 
 def _pop_rate(E_kinetic, mass_kg, temperature_K, omega_eV, eps_s, eps_h):
@@ -298,6 +340,7 @@ def compute_point(cfg, carrier, temperature_K, carrier_density_m3,
 
     # Validate and cache scattering-channel parameters.
     adp = _channel_cfg(sc, "adp", "acoustic_deformation_potential")
+    piezo = _channel_cfg(sc, "piezo", "piezoelectric", "piezoelectric_acoustic")
     pop = _channel_cfg(sc, "pop", "polar_optical")
     imp = _channel_cfg(sc, "imp", "ionized_impurity")
     neutral = _channel_cfg(sc, "neutral", "neutral_impurity")
@@ -309,6 +352,13 @@ def compute_point(cfg, carrier, temperature_K, carrier_density_m3,
                 raise ValueError("adp needs elastic_constant_GPa or density+sound_velocity")
         if float(_get_first(adp, ("deformation_potential_eV", "D_eV", "D"))) <= 0.0:
             raise ValueError("adp deformation potential must be positive")
+    piezo_p = None
+    piezo_c = None
+    if piezo is not None:
+        piezo_p = float(_get_first(piezo, ("piezo_constant_C_m2", "e14_C_m2", "piezo_constant")))
+        piezo_c = _elastic_constant_pa(piezo, "piezo")
+        if not (math.isfinite(piezo_p) and piezo_p > 0.0):
+            raise ValueError("piezo_constant_C_m2 must be positive")
     pop_freq = None
     if pop is not None:
         pop_freq = _get_first(pop, ("frequency_eV", "omega_eV", "pop_frequency_eV"))
@@ -340,12 +390,20 @@ def compute_point(cfg, carrier, temperature_K, carrier_density_m3,
 
     # Screening length from the fixed-density Fermi surface.
     beta2 = 0.0
-    if imp is not None and imp_n > 0.0:
-        # beta^2 = e^2/(eps0 eps_s) * dn/dmu; AMSET prints 1/(eps0 kBT) int D f(1-f)
+    beta2_pie = 0.0
+    if (imp is not None and imp_n > 0.0) or piezo is not None:
+        # beta^2 = e^2/(eps0 eps_screen) * dn/dmu
         dn_dmu = spin * float(_trapz(g_total * f * (1.0 - f) / kbT, E))
-        beta2 = (E_CHARGE ** 2 / (EPS0 * eps_s)) * dn_dmu
-        if beta2 <= 0.0:
-            raise ValueError("computed beta2 <= 0 for ionized impurity screening")
+        if dn_dmu <= 0.0:
+            raise ValueError("computed dn/dmu <= 0 for screening")
+        if imp is not None and imp_n > 0.0:
+            beta2 = (E_CHARGE ** 2 / (EPS0 * eps_s)) * dn_dmu
+            if beta2 <= 0.0:
+                raise ValueError("computed beta2 <= 0 for ionized impurity screening")
+        if piezo is not None:
+            beta2_pie = (E_CHARGE ** 2 / (EPS0 * eps_h)) * dn_dmu
+            if beta2_pie <= 0.0:
+                raise ValueError("computed beta2 <= 0 for piezoelectric screening")
 
     sigma_integrand = np.zeros_like(E, dtype=float)
     for band in bands:
@@ -357,6 +415,11 @@ def compute_point(cfg, carrier, temperature_K, carrier_density_m3,
         rate = np.zeros_like(E, dtype=float)
         if adp is not None:
             rate += _acoustic_rate(E, bands, adp, temperature_K)
+        if piezo is not None:
+            rpz = np.zeros_like(E, dtype=float)
+            rpz[pos] = _piezo_rate(x[pos], band["mass_kg"], temperature_K,
+                                   piezo_p, piezo_c, eps_s, eps_h, beta2_pie)
+            rate += rpz
         if pop is not None:
             # only states in this band have kinetic energy x
             rp = np.zeros_like(E, dtype=float)
@@ -398,8 +461,8 @@ def compute_point(cfg, carrier, temperature_K, carrier_density_m3,
         ],
         "channels_enabled": sorted([
             name for name, value in (
-                ("adp", adp), ("pop", pop), ("imp", imp),
-                ("neutral", neutral), ("alloy", alloy)
+                ("adp", adp), ("piezo", piezo), ("pop", pop),
+                ("imp", imp), ("neutral", neutral), ("alloy", alloy)
             ) if value is not None
         ]),
         "energy_points": int(energy_points),
@@ -407,7 +470,7 @@ def compute_point(cfg, carrier, temperature_K, carrier_density_m3,
             "isotropic parabolic bands",
             "intravalley elastic/LO rates only",
             "no intervalley/valley-repopulation scattering",
-            "no piezoelectric (PIE) channel in this version",
+            "piezoelectric channel is isotropic scalar approximation (no full tensor anisotropy)",
             "mutually exclusive with DFPT EPA/epic.g2",
         ],
         "uses_dfpt_epa": False,

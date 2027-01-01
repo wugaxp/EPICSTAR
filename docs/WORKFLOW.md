@@ -968,6 +968,7 @@ constants, optional scattering channels, and temperature/density grids:
   },
   "scattering": {
     "adp": {"deformation_potential_eV": 8.0, "elastic_constant_GPa": 160.0},
+    "piezo": {"piezo_constant_C_m2": 0.2, "elastic_constant_GPa": 160.0},
     "pop": {"frequency_eV": 0.05},
     "imp": {"n_imp_m3": 1.0e22, "charge_state": 1},
     "neutral": {"n_neutral_m3": 1.0e19},
@@ -1008,6 +1009,12 @@ Current channel implementations are:
 - polar optical:
   Fröhlich \(1/q^2\) golden-rule rate with angular integration, including
   absorption and emission for a single effective LO frequency;
+- piezoelectric acoustic: isotropic scalar screened rate
+  \(\tau^{-1}_{PIE}=(e^2 p_{\rm eff}^2 k_BT m^*)/
+  (4\pi\epsilon_0^2\epsilon_s^2 C\hbar^3 k)\ln(1+4k^2/\beta^2)\),
+  with effective coupling `piezo_constant_C_m2`, elastic constant/velocity and
+  high-frequency screening; this is a scalar approximation to the full cubic
+  piezoelectric tensor;
 - ionized impurity: Brooks-Herring screened Coulomb rate with screening from
   \(\beta^2=(e^2/\epsilon_0\epsilon_s)\,\partial n/\partial\mu\);
 - neutral impurity: Erginsoy constant rate
@@ -1016,15 +1023,17 @@ Current channel implementations are:
   \(\tau^{-1}=(\pi/\hbar)\,w V_{\rm cell}U^2 g_{\rm tot}(E)\).
 
 `scripts/validate_analytical_transport.py` checks the exact Drude
-constant-tau limit, independent numerical angular quadratures for POP and
-Brooks-Herring rates, mixed channels, and the DFPT-EPA exclusion.
+constant-tau limit, independent numerical angular quadratures for POP,
+Brooks-Herring and isotropic piezoelectric rates, mixed channels, and the
+DFPT-EPA exclusion.
 
 ### 11.3 Boundaries
 
 This mode is intentionally approximate and should not be mixed into
 first-principles production results.  It omits intervalley/valley-repopulation
 scattering, anisotropic warped valence bands, wavefunction overlap integrals,
-polar piezoelectric (PIE) scattering, and spinor/SOC band reconstruction.
+full-tensor anisotropic piezoelectric scattering (the opt-in `piezo` channel
+is an isotropic scalar approximation), and spinor/SOC band reconstruction.
 It is suitable for rapid screening and independent order-of-magnitude checks;
 quantitative SiGe production remains on the DFPT EPA path.
 

@@ -371,6 +371,10 @@ analytical channels:
 
 - `adp`: acoustic deformation potential (scalar deformation potential and
   elastic constant, or density + sound velocity);
+- `piezo`: isotropic scalar screened piezoelectric acoustic scattering
+  (effective `piezo_constant_C_m2`, elastic constant, and high-frequency
+  screening dielectric); it is a scalar approximation, not the full cubic
+  piezoelectric tensor;
 - `pop`: Fröhlich polar-optical phonon scattering (LO frequency and
   static/high-frequency dielectric constants);
 - `imp`: Brooks-Herring ionized-impurity scattering with Fermi-surface
@@ -382,7 +386,8 @@ analytical channels:
 It accepts temperature and carrier-density arrays in a JSON config and writes
 a JSON/CSV table of fixed-density mobility.  `scripts/validate_analytical_transport.py`
 checks the exact constant-tau Drude limit, independent angular quadratures
-for POP and Brooks-Herring rates, mixed channels, and the DFPT-EPA exclusion.
+for POP, Brooks-Herring and piezoelectric rates, mixed channels, and the
+DFPT-EPA exclusion.
 See `docs/WORKFLOW.md` section 11 for the schema and limitations.
 
 

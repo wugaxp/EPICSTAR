@@ -462,9 +462,12 @@ Stage-E table and `scripts/validate_alloy_table.py` cross-checks it.
 `scripts/analytical_transport.py` is an explicitly approximate, AMSET-style
 parabolic-band RTA mode for rapid screening.  It accepts a JSON config with
 effective masses, band degeneracies/offsets and optional ADP/POP/IMP/neutral/
-constant-alloy parameters, plus temperature and carrier-density arrays.  It
+constant-alloy parameters (including an optional isotropic scalar piezoelectric channel),
+plus temperature and carrier-density arrays.  It
 does not read `epic.g2` and rejects `dfpt_epa=true` configs; use it instead of
-the DFPT EPA workflow, never as an additional default channel.  See
+the DFPT EPA workflow, never as an additional default channel. The optional
+`piezo` channel uses an isotropic scalar coupling and high-frequency
+screening approximation; it is not a full tensor PIE implementation.  See
 `docs/WORKFLOW.md` section 11 and `scripts/validate_analytical_transport.py`.
 
 ### Cross-code validation and regression suite
