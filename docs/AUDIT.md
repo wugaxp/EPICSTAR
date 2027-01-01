@@ -770,3 +770,31 @@ fully-relativistic pseudopotentials are mandatory; magnetic noncollinear
 runs use QE `t_rev` flags but were not production-benchmarked here; the
 existing FR-LDA SOC transfer to r2SCAN remains a hybrid correction, not a
 direct noncollinear r2SCAN calculation.
+
+### 1.9 Generic multivalley/strain alloy tables and constant-potential mode
+
+The `-alloy` path is no longer limited to the hard-coded SiGe D2/D4/L/G
+parameterization:
+
+- `x_Ge table FILE [strain]` reads a small ASCII `EPICSTAR_ALLOY_TABLE_V2`
+  table with up to eight arbitrarily named valley species, degeneracies,
+  CBM-relative edges, effective masses, non-parabolicity, an
+  `S_eV2(initial,target)` channel matrix, a valence `dV_h`, and an optional
+  global `alloy_weight` (default `x(1-x)`). The Fortran reader is
+  slash-safe for both quoted and unquoted paths. SiGe names select the
+  historical Delta/L/Gamma output grouping; arbitrary names write the first
+  three species plus total.
+- `x_Ge constant U_eV [volume_scale] [alloy_weight]` implements a
+  material-agnostic scalar elastic alloy potential using total `transdos`
+  DOS; it has no valley or binary-species assumption. `volume_scale` sets
+  the per-volume normalization (`1.0` input cell volume, `0.5` for the
+  two-atom primitive diamond cell), and `alloy_weight` allows an effective
+  multicomponent factor. It is opt-in and additive to the DFPT EPA rate.
+- `scripts/export_multivalley_alloy_table.py` writes the SiGe Stage-E table
+  (including optional `--alloy-weight` and `--edge-source raw|target`);
+  `scripts/validate_alloy_table.py` independently recomputes table rates.
+- Cross-check on the x=0.85 VCA benchmark (raw edge source, 599 energy rows,
+  1080 rate entries): maximum relative difference between `tau.epic.x` and
+  the independent Python table formula was 1.6e-6. A generic renamed-species
+  table and the constant-potential input both ran and produced the expected
+  total-rate columns; legacy `published`/`r2scan` paths remained unchanged.

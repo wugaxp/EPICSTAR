@@ -216,7 +216,7 @@ effective masses and 2D `loto_2d` are not yet included.
 | `39.14770475` | primitive unit-cell volume in Ang^3. The per-atom volume is `a0^3/8 = volume/2` and the conventional cubic-cell volume is `a0^3 = 4*volume` for the two-atom primitive diamond cell. Electron alloy rates use `a0^3/8`; hole rates use the figure-consistent `a0^3` normalization described below. |
 | (blank) or `prefix.dyn1.froh` | `.froh` filename; leave blank to omit the Frohlich correction |
 | `0.0 14.323856554 [n_neutral]` | ionized-impurity density (m^-3), dielectric constant, and optional neutral-impurity density (m^-3); required for `tf-eph`, `imp`, and `-neutral` modes. Set `n_imp=0` for charge neutrality; omitted `n_neutral` means zero. When a `.froh` file is given, `eps_r=0` is accepted as a placeholder and the dielectric constant from `.froh` is used |
-| `0.05 [parameter_set]` (`-alloy` modes) | Ge mole fraction `x_Ge` in `[0,1]`, optionally followed by an alloy parameter-set label: `published` (default; PRB 75 no-SOC hole fit + PRL 97 electron fit), `published-soc` (PRB 75 SOC-on hole fit for comparison), `r2scan-raw` (alias `r2scan`, `r2scan-relaxed`; relaxed 64-atom HGH r2SCAN raw N*dE fit), or `r2scan-aligned` (relaxed 64-atom aligned fit). Place this line immediately after line 8 for `eph-alloy`, or after line 9 for `tf-eph-alloy`/`imp-alloy`. Requires scalar spin degeneracy `gs=2` (SOC off). |
+| `0.05 [parameter_set] [table_file] [strain]` (`-alloy` modes) | Composition parameter `x_Ge` in `[0,1]`. Three generic forms are accepted: `x_Ge published` (default; PRB 75 + PRL 97 SiGe parameterization), `x_Ge table FILE [strain]` (external multivalley/strain table; arbitrary valley species, channel `S_eV2` matrix, optional alloy weight), or `x_Ge constant U_eV [volume_scale] [alloy_weight]` (generic constant scattering potential using total transdos DOS). SiGe labels `published-soc`, `r2scan`/`r2scan-raw`/`r2scan-relaxed`, and `r2scan-aligned` remain available. Place the alloy line immediately after line 8 for `eph-alloy`, or after line 9 for `tf-eph-alloy`/`imp-alloy`. |
 
 If line 5 contains a second number (fixed carrier density), one chemical
 potential is found by bisection and the chemical-potential scan is disabled.
@@ -258,17 +258,51 @@ Murphy-Armando/Fahy first-principles parameterizations for Si1-xGex:
 
 The alloy rate is added to the SMRTA total scattering rate (rates add:
 `1/tau = sum_i 1/tau_i`, not mobilities) and written to
-`prefix.invtau_alloy.dat` with columns for intravalley, g-type intervalley,
-f-type intervalley, and total rates; its header records the active parameter
-set and `dV_h` coefficients. The composition factor `x(1-x)` is included
-once. The implementation assumes a two-atom primitive diamond cell and
-cubic degenerate Delta valleys; the electron model is intended for Si-rich
-compositions `x_Ge <= 0.30` and does not include the Delta-L/L channels near
-the Delta-L crossover. The `published` label reproduces the original LDA/GW
-Murphy-Armando/Fahy parameterization. The `r2scan` labels
-install the relaxed 64-atom r2SCAN hole fit; n-type alloy channels remain the
-published PRL 97 values. See
+`prefix.invtau_alloy.dat`. In the legacy SiGe labels its columns are
+intravalley, g-type intervalley, f-type intervalley, and total; in
+`table` mode they are the SiGe group channels (Delta = D2+D4, L, Gamma) or
+the first three table species plus total. The header records the active
+parameter set, table metadata, and `dV_h`. The composition factor `x(1-x)`
+is included once in the legacy/constant modes and comes from the table
+header (`alloy_weight`, default `x(1-x)`) in table mode. The legacy model
+assumes a two-atom primitive diamond cell and cubic degenerate Delta valleys
+and is intended for Si-rich `x_Ge <= 0.30`; it does not include the
+Delta-L/L channels near the Delta-L crossover. The `published` label
+reproduces the original LDA/GW Murphy-Armando/Fahy parameterization. The
+`r2scan` labels install the relaxed 64-atom r2SCAN hole fit; n-type alloy
+channels remain the published PRL 97 values. See
 [`docs/ALLOY_R2SCAN_SUPERCELL.md`](docs/ALLOY_R2SCAN_SUPERCELL.md) section 7.
+
+#### Generic multivalley/strain alloy tables and constant potentials
+
+For materials beyond SiGe, the `-alloy` line is not tied to D2/D4/L/G
+species or to a two-atom diamond cell:
+
+- `x_Ge table FILE [strain]` reads a small ASCII table with arbitrary valley
+  species names (up to 8), valley degeneracies, CBM-relative edges, effective
+  masses, non-parabolicity, a channel matrix `S_eV2(initial,target)`, a
+  valence `dV_h`, and an optional global `alloy_weight`. The table contains
+  one composition/strain node; `tau.epic.x` validates the requested `x` and
+  optional strain against the header. Paths containing `/` work with or
+  without quotes.
+- `scripts/export_multivalley_alloy_table.py` is the SiGe Stage-E producer
+  for this format; it accepts `--alloy-weight` for a multi-component
+  effective weight and `--edge-source raw|target`.
+- `scripts/validate_alloy_table.py` independently recomputes the table rates
+  from the table and transport files and checks the Fortran output.
+- `x_Ge constant U_eV [volume_scale] [alloy_weight]` is a material-agnostic
+  elastic constant-potential channel:
+  \[
+  \Gamma(E)=\frac{\pi}{\hbar}\,w\,V_{\rm norm}\,U^2\rho(E),
+  \quad w=\text{alloy\_weight (default }x(1-x)\text{)},
+  \]
+  using total `prefix.transdos` DOS (per-spin convention `dos/2`) and
+  `V_norm = volume * volume_scale` (set `0.5` for a two-atom primitive
+  diamond cell, `1.0` for the literal input cell volume). It has no valley
+  or binary-species assumption; for a ternary/multicomponent alloy supply
+  an effective composition weight and the appropriate potential/volume.
+  This is an explicit analytical model, not a replacement for the DFPT EPA
+  electron-phonon rate, and it is never enabled by default.
 
 #### External impurity channels (AMSET-style, opt-in)
 

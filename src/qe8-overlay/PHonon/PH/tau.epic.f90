@@ -55,6 +55,15 @@
   !                                                  aliases: r2scan-raw,
   !                                                  r2scan-relaxed,
   !                                                  r2scan-aligned)
+  !                                 table FILE [strain]
+  !                                                  (external multivalley/
+  !                                                  strain table; arbitrary
+  !                                                  species names and channels;
+  !                                                  FILE may be quoted)
+  !                                 constant U [volume_scale] [alloy_weight]
+  !                                                  (generic constant alloy
+  !                                                  potential using total DOS;
+  !                                                  default weight x*(1-x))
   !                               The r2SCAN labels replace only the p-type hole
   !                               dV(x) fit.  The n-type V_Delta, V_Delta_g,
   !                               V_Delta_f coefficients remain the published
@@ -153,7 +162,8 @@
     logical                                 :: crta, epic
     logical                                 :: lfroh,thomasfermi, impurity, fixed_imp, fixed_n
     logical                                 :: qdir_mode, qdir_file_exists, qdir_marker
-    logical                                 :: alloy, neutral
+    logical                                 :: alloy, neutral, alloy_table_mode, strain_given
+    logical                                 :: alloy_line_ok, alloy_constant, alloy_sige
     logical                                 :: has_energyso, has_energy
     integer                                 :: file_unit, file_unit2
     integer                                 :: io
@@ -170,7 +180,10 @@
     integer                                 :: loc_min, loc_max
     integer, dimension(:), allocatable      :: dloc_wavg, en_bin, dloc_wfroh
     integer, dimension(:,:,:), allocatable  :: dloc_weavg_v, dloc_weavg_c
-    character (len=100)                     :: prefix,frohname, dummyc, qdir_file
+    character (len=100)                     :: prefix,frohname, qdir_file
+    character (len=256)                     :: dummyc
+    character (len=256)                     :: alloy_table_file
+    character (len=16)                      :: valley_names(8)
     character (len=256)                     :: f_dos, f_sig, f_curv
     logical                                 :: use_onsager, use_onsager_meff
     character (len=50)                      :: outfmt
@@ -188,8 +201,16 @@
     real(dp)                                :: ev, dev, ec, dec, Eg, e_eff
     real(dp)                                :: enmin, enmax, de_dos
     real(dp)                                :: eps_r, n_imp, n_neutral
-    real(dp)                                :: x_ge
+    real(dp)                                :: x_ge, strain_ge
     real(dp)                                :: dV_c2, dV_c1, dV_c0
+    real(dp)                                :: alloy_table_x, alloy_table_strain, alloy_table_dV
+    real(dp)                                :: alloy_table_weight
+    real(dp)                                :: alloy_const_U, alloy_const_scale, alloy_const_weight
+    integer                                 :: nvalley_table
+    real(dp)                                :: valley_deg(8), valley_edge(8)
+    real(dp)                                :: valley_ml(8), valley_mt(8)
+    real(dp)                                :: valley_alpha_l(8), valley_alpha_t(8)
+    real(dp)                                :: alloy_table_S(8,8)
     real(dp), dimension(:),     allocatable :: en, dos, dos_u, dos_d
     real(dp), dimension(:),     allocatable :: gavg_tmp, wavg, navg, mu, absdec, absdev, dendec, dendev
     real(dp), dimension(:),     allocatable :: n_e, n_h, ntot
@@ -359,6 +380,16 @@
 
     alloy_param = 'published'
     alloy_label = ''
+    alloy_table_file = ''
+    alloy_table_mode = .false.
+    alloy_constant = .false.
+    alloy_sige = .false.
+    alloy_table_weight = zero
+    alloy_const_U = zero
+    alloy_const_scale = one
+    alloy_const_weight = zero
+    strain_ge = zero
+    strain_given = .false.
     dV_c2 = zero; dV_c1 = zero; dV_c0 = zero
     if (alloy) then
        if (abs(gs-one) > 1.d-8 .and. abs(gs-two) > 1.d-8) then
@@ -374,16 +405,34 @@
        ! absent, list-directed input returns an end-of-record error and the
        ! second read obtains x_Ge alone.  Existing inputs remain valid.
        alloy_param = 'published'
-       read(dummyc,*,iostat=io) x_ge, alloy_param
-       if (io /= 0) then
-          alloy_param = 'published'
-          read(dummyc,*,iostat=io) x_ge
-       end if
-       if (io /= 0 .or. x_ge < zero .or. x_ge > one) then
+       alloy_table_file = ''
+       strain_ge = zero
+       strain_given = .false.
+       ! Extended form: x_Ge table table_file [strain].  The helper
+       ! below does not use list-directed input for the file token, so a
+       ! path containing '/' works with or without quotes.
+       call parse_alloy_line(dummyc, x_ge, alloy_param, alloy_table_file, &
+            strain_ge, strain_given, alloy_line_ok)
+       if (.not. alloy_line_ok .or. x_ge < zero .or. x_ge > one) then
           write(0,*) 'invalid Ge composition x_Ge on alloy line (must be 0..1)'
           stop 1
        end if
        alloy_param = lower_case(trim(adjustl(alloy_param)))
+       if (alloy_constant) then
+          alloy_table_mode = .false.
+          alloy_table_file = ''
+          if (alloy_const_U <= zero) then
+             write(0,*) 'constant alloy potential U_eV must be > 0'
+             stop 1
+          end if
+          if (alloy_const_scale <= zero) alloy_const_scale = one
+          if (alloy_const_weight <= zero) alloy_const_weight = x_ge*(one-x_ge)
+       else if (trim(alloy_param) == 'table' .or. len_trim(alloy_table_file) > 0) then
+          alloy_table_mode = .true.
+          if (len_trim(alloy_table_file) == 0) then
+             alloy_table_file = trim(prefix)//'.alloy.table'
+          end if
+       end if
        if (trim(alloy_param) == 'published-soc' .and. abs(gs-one) > 1.d-8) then
           write(0,'(A)') 'WARNING: published-soc is the PRB 75 SOC dV fit; ' // &
                'with gs=2 scalar DOS it is not self-consistent. Use gs=1 spinor data.'
@@ -392,17 +441,46 @@
           write(0,'(A,A,A)') 'WARNING: spinor data (gs=1) with dV label "', &
                trim(alloy_param), '" (SOC-off fit); use published-soc for SOC.'
        end if
-       call get_maf_hole_coeffs(alloy_param, dV_c2, dV_c1, dV_c0, alloy_label)
+       if (alloy_constant) then
+          dV_c2 = zero; dV_c1 = zero; dV_c0 = alloy_const_U
+          alloy_label = 'constant elastic alloy potential U = specified U_eV'
+       else if (alloy_table_mode) then
+          call read_alloy_table(alloy_table_file)
+          if (abs(x_ge - alloy_table_x) > 1.d-5) then
+             write(0,'(A,2F12.6)') 'alloy table x_Ge mismatch: input/table ', &
+                  x_ge, alloy_table_x
+             stop 1
+          end if
+          if (strain_given .and. abs(strain_ge - alloy_table_strain) > 1.d-6) then
+             write(0,'(A,2F12.6)') 'alloy table strain mismatch: input/table ', &
+                  strain_ge, alloy_table_strain
+             stop 1
+          end if
+          dV_c2 = zero; dV_c1 = zero; dV_c0 = alloy_table_dV
+          alloy_label = 'external multivalley/strain table: ' // trim(alloy_table_file)
+       else
+          call get_maf_hole_coeffs(alloy_param, dV_c2, dV_c1, dV_c0, alloy_label)
+       end if
        if (volume <= zero) then
           write(0,*) 'invalid unit-cell volume for alloy scattering'
           stop 1
        end if
        write(6,*) 'Alloy scattering enabled (Murphy-Armando/Fahy), x_Ge = ', x_ge
        write(6,'(A,A)') 'Alloy parameter set: ', trim(alloy_label)
-       write(6,'(A,3(1x,es14.6))') 'dV_h coefficients (x^2,x,1) [eV]: ', &
-            dV_c2, dV_c1, dV_c0
-       write(6,'(A)') 'n-type V_Delta/V_Delta_g/V_Delta_f: published PRL 97, 096606 (2006)'
-       if (x_ge > 0.30_dp) then
+       if (alloy_constant) then
+          write(6,'(A,1x,es14.6,A,es14.6,A,es14.6)') &
+               'constant alloy potential U_eV = ', alloy_const_U, &
+               ' volume_scale = ', alloy_const_scale, &
+               ' alloy_weight = ', alloy_const_weight
+       else if (alloy_table_mode) then
+          write(6,'(A,1x,es14.6,A,F8.5,A,I2)') 'external alloy table dV_h [eV] = ', &
+               alloy_table_dV, ' strain = ', alloy_table_strain, ' valleys=', nvalley_table
+       else
+          write(6,'(A,3(1x,es14.6))') 'dV_h coefficients (x^2,x,1) [eV]: ', &
+               dV_c2, dV_c1, dV_c0
+          write(6,'(A)') 'n-type V_Delta/V_Delta_g/V_Delta_f: published PRL 97, 096606 (2006)'
+       end if
+       if (x_ge > 0.30_dp .and. .not. alloy_table_mode .and. .not. alloy_constant) then
           write(0,*) 'Warning: electron M-A/F model uses 6 Delta valleys and is'
           write(0,*) 'intended for Si-rich x_Ge <= 0.30; L-valley alloy channels'
           write(0,*) 'are not included near the Delta-L crossover.'
@@ -881,8 +959,16 @@
           stop 1
        end if
        allocate(invtau_alloy(4,nlines))
-       call compute_maf_alloy_rates(nlines, en, dos, volume, gs, ev, ec, &
-            loc_min, loc_max, x_ge, dV_c2, dV_c1, dV_c0, invtau_alloy)
+       if (alloy_constant) then
+          call compute_constant_alloy_rates(nlines, en, dos, volume, gs, ev, ec, &
+               loc_min, loc_max, invtau_alloy)
+       else if (alloy_table_mode) then
+          call compute_table_alloy_rates(nlines, en, dos, volume, gs, ev, ec, &
+               loc_min, loc_max, x_ge, invtau_alloy)
+       else
+          call compute_maf_alloy_rates(nlines, en, dos, volume, gs, ev, ec, &
+               loc_min, loc_max, x_ge, dV_c2, dV_c1, dV_c0, invtau_alloy)
+       end if
     end if
 
     if (fixed_n) then
@@ -1595,15 +1681,36 @@
             status='unknown',err=101)
        write(file_unit,'(A)') "#elastic M-A/F alloy scattering rate in s^{-1}"
        write(file_unit,'(A)') "#mu is reference; elastic rate is mu-independent in the low-density limit"
-       write(file_unit,'(A)') "#P_intra: Delta intravalley (conduction) or total LH+HH valence rate"
-       write(file_unit,'(A)') "#P_inter_g, P_inter_f: Delta g/f intervalley channels (zero for holes)"
        write(file_unit,'(A,A)') "#alloy parameter set: ", trim(alloy_label)
-       write(file_unit,'(A,3(1x,es14.6))') "#dV_h(x) coefficients (x^2,x,1) [eV]: ", &
-            dV_c2, dV_c1, dV_c0
-       write(file_unit,'(A)') "#n-type V_Delta/V_Delta_g/V_Delta_f: published PRL 97, 096606 (2006) Table II"
-       write(file_unit,'(A)') "#  (n-type channels were not re-extracted with r2SCAN)"
-       write(file_unit,'("#",2A16,4A16)') "mu (eV)", "E (eV)", &
-            "P_intra", "P_inter_g", "P_inter_f", "P_total"
+       if (alloy_constant) then
+          write(file_unit,'(A)') "#constant-potential generic alloy model; column 1 and total hold the rate"
+          write(file_unit,'(A)') "#U, alloy_weight and volume_scale are in the input alloy line"
+          write(file_unit,'("#",2A16,4A16)') "mu (eV)", "E (eV)", &
+               "P_alloy", "P_unused", "P_unused", "P_total"
+       else if (alloy_table_mode) then
+          write(file_unit,'(A,1x,es14.6,A,F9.5)') "#external table dV_h [eV] = ", &
+               alloy_table_dV, " strain = ", alloy_table_strain
+          if (alloy_sige) then
+             write(file_unit,'(A)') "#P_Delta, P_L, P_Gamma: DOS-weighted valley-alloy channels (zero for holes)"
+             write(file_unit,'(A)') "#P_total = P_Delta + P_L + P_Gamma (or hole total)"
+             write(file_unit,'("#",2A16,4A16)') "mu (eV)", "E (eV)", &
+                  "P_Delta", "P_L", "P_Gamma", "P_total"
+          else
+             write(file_unit,'(A)') "#generic table: columns 1..3 are first three table species (zero for valence)"
+             write(file_unit,'(A)') "#P_total includes all table species (or the valence dV_h rate)"
+             write(file_unit,'("#",2A16,4A16)') "mu (eV)", "E (eV)", &
+                  "P_ch1", "P_ch2", "P_ch3", "P_total"
+          end if
+       else
+          write(file_unit,'(A)') "#P_intra: Delta intravalley (conduction) or total LH+HH valence rate"
+          write(file_unit,'(A)') "#P_inter_g, P_inter_f: Delta g/f intervalley channels (zero for holes)"
+          write(file_unit,'(A,3(1x,es14.6))') "#dV_h(x) coefficients (x^2,x,1) [eV]: ", &
+               dV_c2, dV_c1, dV_c0
+          write(file_unit,'(A)') "#n-type V_Delta/V_Delta_g/V_Delta_f: published PRL 97, 096606 (2006) Table II"
+          write(file_unit,'(A)') "#  (n-type channels were not re-extracted with r2SCAN)"
+          write(file_unit,'("#",2A16,4A16)') "mu (eV)", "E (eV)", &
+               "P_intra", "P_inter_g", "P_inter_f", "P_total"
+       end if
        outfmt = '(" ",2f16.8,4e16.8)'
        do i = loc_min, loc_max
           write(file_unit,outfmt) mu(m), en(i), invtau_alloy(1:4,i)
@@ -2176,6 +2283,348 @@
          end if
       end do
     end function lower_case
+
+    ! parse_alloy_line: tokenize the optional alloy input line.
+    ! Accepted forms:
+    !   x_Ge
+    !   x_Ge label
+    !   x_Ge table table_file [strain]
+    ! The table-file token may be quoted and may contain '/'; list-directed
+    ! input cannot safely parse unquoted slash-containing paths in Fortran.
+    subroutine parse_alloy_line(line, x_val, label, table_file, strain, &
+         strain_set, ok)
+      implicit none
+      character(len=*), intent(in) :: line
+      real(dp), intent(out) :: x_val, strain
+      character(len=*), intent(out) :: label, table_file
+      logical, intent(out) :: strain_set, ok
+      integer :: i, j, k, n, ios
+      character(len=1) :: qchar
+      real(dp) :: v1, v2, v3
+      x_val = zero
+      strain = zero
+      strain_set = .false.
+      ok = .false.
+      label = 'published'
+      table_file = ''
+      n = len_trim(line)
+      i = 1
+      do while (i <= n)
+         if (line(i:i) /= ' ') exit
+         i = i + 1
+      end do
+      if (i > n) return
+      j = i
+      do while (j <= n)
+         if (line(j:j) == ' ') exit
+         j = j + 1
+      end do
+      read(line(i:j-1),*,iostat=ios) x_val
+      if (ios /= 0) return
+      i = j
+      do while (i <= n)
+         if (line(i:i) /= ' ') exit
+         i = i + 1
+      end do
+      if (i > n) then
+         ok = .true.
+         return
+      end if
+      j = i
+      do while (j <= n)
+         if (line(j:j) == ' ') exit
+         j = j + 1
+      end do
+      label = line(i:j-1)
+      i = j
+      do while (i <= n)
+         if (line(i:i) /= ' ') exit
+         i = i + 1
+      end do
+      if (trim(lower_case(trim(adjustl(label)))) == 'constant') then
+         alloy_constant = .true.
+         alloy_table_file = ''
+         strain_set = .false.
+         if (i > n) return
+         read(line(i:n),*,iostat=ios) v1, v2, v3
+         if (ios == 0) then
+            alloy_const_U = v1
+            alloy_const_scale = v2
+            alloy_const_weight = v3
+         else
+            read(line(i:n),*,iostat=ios) v1, v2
+            if (ios == 0) then
+               alloy_const_U = v1
+               alloy_const_scale = v2
+               alloy_const_weight = zero
+            else
+               read(line(i:n),*,iostat=ios) v1
+               if (ios /= 0) return
+               alloy_const_U = v1
+               alloy_const_scale = one
+               alloy_const_weight = zero
+            end if
+         end if
+         ok = .true.
+         return
+      end if
+      if (i > n) then
+         ok = .true.
+         return
+      end if
+      if (line(i:i) == "'" .or. line(i:i) == '"') then
+         qchar = line(i:i)
+         i = i + 1
+         j = i
+         do while (j <= n)
+            if (line(j:j) == qchar) exit
+            j = j + 1
+         end do
+         if (j > n) return
+         table_file = line(i:j-1)
+         i = j + 1
+      else
+         j = i
+         do while (j <= n)
+            if (line(j:j) == ' ') exit
+            j = j + 1
+         end do
+         table_file = line(i:j-1)
+         i = j
+      end if
+      do while (i <= n)
+         if (line(i:i) /= ' ') exit
+         i = i + 1
+      end do
+      if (i <= n) then
+         read(line(i:n),*,iostat=ios) strain
+         if (ios /= 0) return
+         strain_set = .true.
+      end if
+      ok = .true.
+    end subroutine parse_alloy_line
+
+    ! read_alloy_table: read an external multivalley/strain alloy table.
+    !
+    ! The table is deliberately a small, human-readable fixed schema so that
+    ! EPIC STAR does not depend on a JSON parser or on the k.p code at run
+    ! time.  The producer (scripts/export_multivalley_alloy_table.py) writes
+    ! exactly one composition/strain node; tau.epic.x validates that the
+    ! requested x_Ge and optional strain match the table header.
+    subroutine read_alloy_table(fname)
+      implicit none
+      character(len=*), intent(in) :: fname
+      integer :: iu, ios, iv, jv, ia, ib, nrow
+      character(len=256) :: line
+      character(len=32) :: name1, name2
+      character(len=24) :: cname
+      real(dp) :: sval
+      iu = 77
+      open(iu, file=trim(fname), status='old', form='formatted', &
+           action='read', iostat=ios)
+      if (ios /= 0) then
+         write(0,'(2A)') 'cannot open external alloy table: ', trim(fname)
+         stop 1
+      end if
+      read(iu,'(A)',iostat=ios) line
+      if (ios /= 0 .or. trim(adjustl(line)) /= 'EPICSTAR_ALLOY_TABLE_V2') then
+         write(0,'(A,A)') 'bad alloy table header: ', trim(fname)
+         stop 1
+      end if
+      read(iu,'(A)',iostat=ios) line
+      read(line,*,iostat=ios) alloy_table_x, alloy_table_strain, &
+           nvalley_table, alloy_table_dV, alloy_table_weight
+      if (ios /= 0) then
+         read(line,*,iostat=ios) alloy_table_x, alloy_table_strain, &
+              nvalley_table, alloy_table_dV
+         if (ios == 0) alloy_table_weight = &
+              alloy_table_x*(one-alloy_table_x)
+      end if
+      if (ios /= 0 .or. nvalley_table < 1 .or. nvalley_table > 8) then
+         write(0,'(A)') 'invalid EPICSTAR_ALLOY_TABLE_V2 header values'
+         stop 1
+      end if
+      do iv = 1, nvalley_table
+         read(iu,*,iostat=ios) valley_names(iv), valley_deg(iv), valley_edge(iv), &
+              valley_ml(iv), valley_mt(iv), valley_alpha_l(iv), valley_alpha_t(iv)
+         if (ios /= 0 .or. trim(adjustl(valley_names(iv))) == '') then
+            write(0,'(A,I0)') 'bad valley row in alloy table: ', iv
+            stop 1
+         end if
+         valley_names(iv) = adjustl(trim(valley_names(iv)))
+      end do
+      alloy_table_S = zero
+      do iv = 1, nvalley_table
+         do jv = 1, nvalley_table
+            read(iu,*,iostat=ios) name1, name2, sval
+            if (ios /= 0) then
+               write(0,'(A)') 'truncated channel block in alloy table'
+               stop 1
+            end if
+            ia = 0
+            ib = 0
+            do nrow = 1, nvalley_table
+               cname = adjustl(trim(valley_names(nrow)))
+               if (trim(adjustl(name1)) == trim(cname)) ia = nrow
+               if (trim(adjustl(name2)) == trim(cname)) ib = nrow
+            end do
+            if (ia == 0 .or. ib == 0) then
+               write(0,'(2A)') 'unknown valley name in alloy table channel: ', &
+                    trim(name1)//' '//trim(name2)
+               stop 1
+            end if
+            alloy_table_S(ia,ib) = sval
+         end do
+      end do
+      close(iu)
+      write(6,'(A,A)') 'External alloy table read: ', trim(fname)
+    end subroutine read_alloy_table
+
+    ! dos_valley_table: spin-summed 3D DOS per valley in states/(eV m^3).
+    pure function dos_valley_table(E_ev, ml_m0, mt_m0, alpha_l, alpha_t) result(g)
+      implicit none
+      real(dp), intent(in) :: E_ev, ml_m0, mt_m0, alpha_l, alpha_t
+      real(dp) :: g, md, pref, xl, xt, R, E_j
+      g = zero
+      if (E_ev <= zero) return
+      md = (ml_m0*mt_m0*mt_m0)**onethird * electronmass_si
+      pref = sqrt(two) * md * sqrt(md) / &
+           (pi*pi*(hbar*electronvolt_si)**3)
+      xl = one + alpha_l*E_ev
+      xt = one + alpha_t*E_ev
+      if (abs(alpha_l) < 1.d-14 .and. abs(alpha_t) < 1.d-14) then
+         R = one
+      else
+         R = sqrt(xl)*xt + E_ev/3.0_dp * &
+              (alpha_l*xt/sqrt(xl) + two*alpha_t*sqrt(xl))
+      end if
+      E_j = E_ev * electronvolt_si
+      g = pref * sqrt(E_j) * R * electronvolt_si
+    end function dos_valley_table
+
+    ! compute_table_alloy_rates: external multivalley/strain alloy table.
+    !
+    ! S_eV2(i,j) is the matrix-element sum over final valleys of target
+    ! species j for one initial valley of species i (same convention as the
+    ! k.p Stage E model).  The initial-valley DOS weights give a total-DOS
+    ! effective rate for the scalar tau.epic transport distribution.  The
+    ! output columns are (Delta, L, Gamma, total) for conduction; valence
+    ! uses the dV_h value in the table row and the legacy hole prefactor.
+    subroutine compute_table_alloy_rates(nlines, en, dos, volume, gs, ev, ec, &
+         loc_min, loc_max, x_ge_in, rates)
+      implicit none
+      integer, intent(in) :: nlines, loc_min, loc_max
+      real(dp), intent(in) :: en(*), dos(*), volume, gs, ev, ec, x_ge_in
+      real(dp), intent(out) :: rates(:,:)
+      integer :: i, ia, ib, id2, id4, il, ig
+      real(dp) :: eabs, ekin, wsum, pref_el, pref_h, rho, dV_p, contrib, total_rate
+      real(dp) :: w_a(8), dos_b(8), rate_t(4)
+      character(len=24) :: cname
+      rates = zero
+      pref_el = pi/hbar * alloy_table_weight * (volume/two)
+      pref_h  = pi/hbar * alloy_table_weight * (4.0_dp*volume)
+      dV_p    = alloy_table_dV
+      ! Generic tables may use any valley names.  Keep the historical
+      ! Delta2+Delta4 / L / Gamma output grouping only when the table uses
+      ! those four SiGe names; otherwise columns 1..3 are the first three
+      ! species and column 4 is always the total.
+      id2 = 0; id4 = 0; il = 0; ig = 0
+      do ib = 1, nvalley_table
+         cname = adjustl(trim(valley_names(ib)))
+         if (trim(cname) == 'D2') id2 = ib
+         if (trim(cname) == 'D4') id4 = ib
+         if (trim(cname) == 'L') il = ib
+         if (trim(cname) == 'G' .or. trim(cname) == 'Gamma') ig = ib
+      end do
+      alloy_sige = (id2 > 0 .and. id4 > 0 .and. il > 0 .and. ig > 0)
+      do i = loc_min, loc_max
+         if (en(i) >= ec) then
+            eabs = en(i) - ec
+            w_a = zero
+            dos_b = zero
+            rate_t = zero
+            total_rate = zero
+            do ia = 1, nvalley_table
+               ekin = eabs - valley_edge(ia)
+               if (ekin > zero) then
+                  w_a(ia) = valley_deg(ia) * dos_valley_table(ekin, &
+                       valley_ml(ia), valley_mt(ia), valley_alpha_l(ia), &
+                       valley_alpha_t(ia))
+               end if
+            end do
+            wsum = zero
+            do ia = 1, nvalley_table
+               wsum = wsum + w_a(ia)
+            end do
+            do ib = 1, nvalley_table
+               ekin = eabs - valley_edge(ib)
+               if (ekin > zero) then
+                  dos_b(ib) = dos_valley_table(ekin, valley_ml(ib), &
+                       valley_mt(ib), valley_alpha_l(ib), valley_alpha_t(ib))
+               end if
+            end do
+            if (wsum > zero) then
+               do ia = 1, nvalley_table
+                  if (w_a(ia) <= zero) cycle
+                  do ib = 1, nvalley_table
+                     if (dos_b(ib) <= zero) cycle
+                     contrib = w_a(ia) * pref_el * alloy_table_S(ia,ib) * &
+                          dos_b(ib) / wsum
+                     total_rate = total_rate + contrib
+                     if (alloy_sige) then
+                        if (ib == id2 .or. ib == id4) then
+                           rate_t(1) = rate_t(1) + contrib
+                        elseif (ib == il) then
+                           rate_t(2) = rate_t(2) + contrib
+                        elseif (ib == ig) then
+                           rate_t(3) = rate_t(3) + contrib
+                        end if
+                     else if (ib <= 3) then
+                        rate_t(ib) = rate_t(ib) + contrib
+                     end if
+                  end do
+               end do
+               rates(1,i) = rate_t(1)
+               rates(2,i) = rate_t(2)
+               rates(3,i) = rate_t(3)
+               rates(4,i) = total_rate
+            end if
+         else if (en(i) <= ev) then
+            rho = max(dos(i)/two/volume, zero)
+            rates(1,i) = pref_h * rho * dV_p*dV_p
+            rates(2,i) = zero
+            rates(3,i) = zero
+            rates(4,i) = rates(1,i)
+         end if
+      end do
+    end subroutine compute_table_alloy_rates
+
+    ! compute_constant_alloy_rates: generic binary alloy with a constant
+    ! scattering potential U (eV) and total transdos DOS.  This path makes
+    ! no valley/species assumption and is suitable for a new material once
+    ! the user supplies x(1-x) (or an effective multicomponent weight) and
+    ! the per-volume normalization scale.  It is opt-in only.
+    subroutine compute_constant_alloy_rates(nlines, en, dos, volume, gs, ev, ec, &
+         loc_min, loc_max, rates)
+      implicit none
+      integer, intent(in) :: nlines, loc_min, loc_max
+      real(dp), intent(in) :: en(*), dos(*), volume, gs, ev, ec
+      real(dp), intent(out) :: rates(:,:)
+      integer :: i
+      real(dp) :: pref, rho
+      rates = zero
+      pref = pi/hbar * alloy_const_weight * &
+           (volume * alloy_const_scale) * alloy_const_U * alloy_const_U
+      do i = loc_min, loc_max
+         if (en(i) >= ec .or. en(i) <= ev) then
+            rho = max(dos(i)/two/volume, zero)
+            rates(1,i) = pref * rho
+            rates(2,i) = zero
+            rates(3,i) = zero
+            rates(4,i) = rates(1,i)
+         end if
+      end do
+    end subroutine compute_constant_alloy_rates
 
     ! get_maf_hole_coeffs: select the hole alloy parameterization
     ! dV_h(x) = c2*x^2 + c1*x + c0 (x = Ge fraction).

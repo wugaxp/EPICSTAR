@@ -162,8 +162,9 @@ the condensed sequence is:
    (`imp-neutral`, `imp-alloy-neutral`) for opt-in Erginsoy neutral-impurity scattering. For `-alloy` modes add one line
    containing `x_Ge` in `[0,1]`, optionally followed by a parameter-set label
    (`published` default, `published-soc`, `r2scan-raw`/`r2scan`/`r2scan-relaxed`,
-   or `r2scan-aligned`), immediately after line 8 (`eph-alloy`) or after line 9
-   (`tf-eph-alloy`/`imp-alloy`); alloy modes accept `gs=1` (spinor/SOC
+   or `r2scan-aligned`), or generic `table FILE [strain]` / `constant U
+   [volume_scale] [alloy_weight]`, immediately after line 8 (`eph-alloy`) or
+   after line 9 (`tf-eph-alloy`/`imp-alloy`); alloy modes accept `gs=1` (spinor/SOC
    BoltzTraP DOS) or `gs=2` (scalar). The r2SCAN
    labels change only the p-type `dV_h(x)` fit; n-type alloy channels remain
    the published PRL 97 parameterization. Hole rates use the
@@ -419,3 +420,10 @@ fixed-mu carrier density near the band edge is more interpolation-sensitive
 (+62 % at 6.5 eV).  The direct path is scalar-input only by default; spinor/SOC
 inputs require the experimental `--onsager-allow-spinor` option and are not
 validated for production.  See `docs/WORKFLOW.md` Step 9 and `docs/AUDIT.md` §1.6.
+
+Generic alloy input is documented in `docs/WORKFLOW.md` and `docs/AUDIT.md`
+§1.9: `x_Ge table FILE [strain]` reads arbitrary valley species and channel
+`S_eV2` tables, while `x_Ge constant U_eV [volume_scale] [alloy_weight]`
+provides a material-agnostic constant scattering potential using total
+`transdos` DOS. `scripts/export_multivalley_alloy_table.py` writes the SiGe
+Stage-E table and `scripts/validate_alloy_table.py` cross-checks it.

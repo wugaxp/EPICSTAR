@@ -389,15 +389,16 @@ Several things in this input changed or are easy to overlook:
   it keeps old two-value inputs unchanged. When a `.froh` file is supplied,
   `eps_r=0` may be used as a placeholder and the dielectric constant from
   the `.froh` file is used after it is read.
-- For `-alloy` modes add one line containing the Ge mole fraction `x_Ge` in
-  `[0,1]`, optionally followed by an alloy parameter-set label, immediately
+- For `-alloy` modes add one line containing the composition parameter `x_Ge`
+  in `[0,1]`, optionally followed by an alloy parameter-set label, immediately
   after line 8 (`eph-alloy`) or after line 9 (`tf-eph-alloy`/`imp-alloy`).
   Labels are `published` (default; PRB 75 no-SOC hole + PRL 97 electron),
   `published-soc` (PRB 75 SOC-on hole fit for comparison), `r2scan-raw` (aliases
   `r2scan`, `r2scan-relaxed`; relaxed 64-atom HGH-parent r2SCAN raw `N*dE`
-  fit), or `r2scan-aligned` (relaxed 64-atom far-field aligned fit). For
-  example, an intrinsic e-ph plus alloy input using the relaxed r2SCAN hole
-  parameterization is:
+  fit), `r2scan-aligned` (relaxed 64-atom far-field aligned fit), or the
+  generic `table FILE [strain]` / `constant U [volume_scale] [alloy_weight]`
+  forms described below. For example, an intrinsic e-ph plus alloy input using
+  the relaxed r2SCAN hole parameterization is:
 
   ```text
   Si
@@ -412,8 +413,34 @@ Several things in this input changed or are easy to overlook:
   ```
 
   Alloy modes accept `gs=1` (noncollinear/SOC spinor BoltzTraP DOS; divided by
-  two to obtain the PRB 75 per-spin convention) or `gs=2` (scalar). The model
-  is described below and writes `prefix.invtau_alloy.dat`.
+  two to obtain the PRB 75 per-spin convention) or `gs=2` (scalar). The
+  legacy SiGe labels are retained as shortcuts; the model below writes
+  `prefix.invtau_alloy.dat`.
+- For a material beyond SiGe, the alloy line also accepts two generic forms:
+
+  ```text
+  0.5 table /path/to/alloy.table [strain]
+  0.5 constant U_eV [volume_scale] [alloy_weight]
+  ```
+
+  `table` reads an external multivalley/strain table with arbitrary valley
+  species names (up to 8), degeneracies, CBM-relative edges, effective
+  masses, non-parabolicity, a channel matrix `S_eV2(initial,target)`, a
+  valence `dV_h`, and an optional global `alloy_weight` (default `x(1-x)`).
+  The table describes one composition/strain node and `tau.epic.x` checks
+  the requested `x` and optional strain against its header. Paths containing
+  `/` work with or without quotes. `constant` uses a scalar scattering
+  potential `U_eV` with total `transdos` DOS and no valley or binary species
+  assumption:
+  `Gamma(E) = (pi/hbar) * alloy_weight * (volume*volume_scale) * U^2 * rho(E)`.
+  Default `volume_scale=1` uses the input cell volume; set `0.5` for a
+  two-atom primitive diamond cell. For non-binary alloys `alloy_weight` can
+  be an effective multicomponent disorder weight (e.g. `sum_i c_i(1-c_i)`
+  or the pair-weight convention of the chosen model).
+- `scripts/export_multivalley_alloy_table.py` writes the table format from
+  the Stage-E k.p model; `scripts/validate_alloy_table.py` independently
+  recomputes the table rates from the table and transport files and checks
+  the Fortran output.
 - In CRTA mode no scattering-rate arrays exist, so `tau.dat` and
   `invtau.dat` are not emitted. The `.epic.g2` header is still read for the
   VBM/CBM band edges.  CRTA sigma, mobility, PF and kappa_e are per unit
@@ -544,17 +571,22 @@ parameterizations of Murphy-Armando, Fahy, and co-workers for Si1-xGex:
   The n-type `V_Delta`, `V_Delta_g`, and `V_Delta_f` coefficients remain the
   published PRL 97 Table II values for all labels; they have not been
   re-extracted with r2SCAN.
-- The composition factor `x(1-x)` is applied once. The elastic rate is
-  added to the SMRTA total rate (`1/tau = sum_i 1/tau_i`), not to mobility.
-  `prefix.invtau_alloy.dat` records `mu (eV)`, `E (eV)`,
-  `P_intra`, `P_inter_g`, `P_inter_f`, and `P_total` in s^-1; for holes
-  `P_intra` is the total LH+HH valence rate and the intervalley columns are
-  zero. The header records the active `dV_h(x)` coefficients and provenance.
-- `x_Ge=0` or `x_Ge=1` gives zero alloy rate. The electron model assumes
-  cubic degenerate Delta valleys and is intended for Si-rich
-  `x_Ge <= 0.30`; the code warns for larger `x_Ge`. Strain-induced valley
-  splitting, Delta-L/L scattering, and r2SCAN-specific supercell
-  re-extraction are outside this parameterized model.
+- The composition factor `x(1-x)` is applied once in the legacy labels; in
+  `table` mode the header `alloy_weight` is used (default `x(1-x)`); in
+  `constant` mode the optional `alloy_weight` (default `x(1-x)`) is used.
+  The elastic rate is added to the SMRTA total rate
+  (`1/tau = sum_i 1/tau_i`), not to mobility. Legacy
+  `prefix.invtau_alloy.dat` records `mu (eV)`, `E (eV)`, `P_intra`,
+  `P_inter_g`, `P_inter_f`, and `P_total`; table mode records SiGe grouped
+  channels (`Delta=D2+D4`, `L`, `Gamma`, total) or the first three arbitrary
+  table species plus total; constant mode records `P_alloy` and `P_total`.
+  The header records the active model and provenance.
+- `x_Ge=0` or `x_Ge=1` gives zero alloy rate in legacy/constant modes unless
+  an effective multicomponent `alloy_weight` is supplied. The legacy electron
+  model assumes cubic degenerate Delta valleys and is intended for Si-rich
+  `x_Ge <= 0.30`; the code warns for larger `x_Ge`. The `table` mode removes
+  the valley/binary assumption; `constant` removes both valley and
+  matrix-element assumptions at the cost of a scalar potential.
 
 #### Re-extracting the p-type `dV` parameter with r2SCAN supercells
 
