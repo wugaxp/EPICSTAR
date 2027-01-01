@@ -553,13 +553,20 @@ system size; run the target GaAs/polar case with `OMP_NUM_THREADS=1` and
    dominated by the sparse column scan; per-window OpenACC buffer creation,
    host `el_ph_win` packing, q-block reading, and host symmetry remain
    visible in the 4.67 s q11 wall time while contraction itself is only
-   0.331 s. Remaining GPU opportunities: (a) persistent device
-   buffers/custom CUDA launches to remove per-q/window OpenACC data motion,
-   (b) a tiled fusion that materializes each product column once without
-   reducing occupancy, and (c) full-rate FP64 hardware or validated mixed
-   precision. The tetrahedron branch still keeps the full `el_ph_abs` table
-   and is not GPU-accelerated. The optimized kernel requires FP64-capable
-   hardware; the consumer RTX 2060 SUPER boundary remains host-favored.
+   0.331 s. The Gaussian table (`gauss_ee`) was subsequently hoisted to a
+   persistent max-shape GPU allocation for the whole `ijob=5` q loop, with
+   explicit `nsub_stride`/`nkstot_stride` passed to the CUDA kernel; the
+   active slice is rewritten each q/window. On the local RTX 2060 SUPER q8
+   benchmark (T2, 29 q) window total fell from 3.81 to 3.44 s and `g2`, `F`,
+   `invq2` remained byte-identical; host and two-rank MPI GPU outputs were
+   also byte-identical. Remaining GPU opportunities: (a) persistent device
+   buffers for the per-call chunk/accumulator arrays and custom CUDA
+   launches, (b) a tiled fusion that materializes each product column once
+   without reducing occupancy, and (c) full-rate FP64 hardware or validated
+   mixed precision. The tetrahedron branch still keeps the full `el_ph_abs`
+   table and is not GPU-accelerated. The optimized kernel requires
+   FP64-capable hardware; the consumer RTX 2060 SUPER boundary remains
+   host-favored.
 2. **`epic.x` remaining I/O.** `.epa.k` is now indexed and only owned q
    payloads are read, but each rank still performs serial stream reads and
    seeks; native MPI-IO collective reads/pre-indexed offsets are the next

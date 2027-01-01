@@ -339,16 +339,17 @@ module epic_gpu_bind_mod
     ! the OpenACC device addresses of the current chunk.
     integer(c_int) function epic_gpu_sparse_contract( &
         el_ph_abs, gauss_ee, wk, ikks, ikqs, pair_jj_list, pair_kk_list, &
-        sum_dev, vtmp1_dev, lr_dev, mmat, nmodes, nsub, nkstot, jjmax, &
-        nk0, nkchunk, jj0, ndemax, npairs_active, weight0) &
-        bind(c, name="epic_gpu_sparse_contract")
+        sum_dev, vtmp1_dev, lr_dev, mmat, nmodes, nsub, nsub_stride, &
+        nkstot, nkstot_stride, jjmax, nk0, nkchunk, jj0, ndemax, &
+        npairs_active, weight0) bind(c, name="epic_gpu_sparse_contract")
       import :: c_int, c_double, c_double_complex
       complex(c_double_complex), intent(in) :: el_ph_abs(*)
       real(c_double), intent(in) :: gauss_ee(*), wk(*)
       integer(c_int), intent(in) :: ikks(*), ikqs(*), pair_jj_list(*), pair_kk_list(*)
       complex(c_double_complex), intent(inout) :: sum_dev(*)
       real(c_double), intent(inout) :: vtmp1_dev(*), lr_dev(*)
-      integer(c_int), value :: mmat, nmodes, nsub, nkstot, jjmax
+      integer(c_int), value :: mmat, nmodes, nsub, nsub_stride
+      integer(c_int), value :: nkstot, nkstot_stride, jjmax
       integer(c_int), value :: nk0, nkchunk, jj0, ndemax, npairs_active
       real(c_double), value :: weight0
     end function epic_gpu_sparse_contract
@@ -413,6 +414,8 @@ program epic
   integer :: env_status, env_ios
   logical :: epic_use_blas, epic_verbose
   logical :: gpu_contract
+  logical :: gauss_ee_gpu_persistent
+  integer :: max_nsub, max_nkstot
   integer :: mpi_rank, mpi_size, mpi_ierr, nreduce
   real(dp) :: prof_t0, prof_t1, prof_hash_total, prof_match_total
   real(dp) :: prof_qread, prof_win, prof_write, prof_tmp0
@@ -808,6 +811,26 @@ program epic
   prof_pack = 0.0_dp
   prof_ep = 0.0_dp
   prof_call = 0.0_dp
+  gauss_ee_gpu_persistent = .false.
+  max_nsub = maxval(nsubbnd)
+  max_nkstot = 0
+#ifdef __CUDA
+  ! Reuse one max-shape Gaussian table in device memory across all q/window
+  ! calls.  The active slice is rewritten on every call; only the allocation
+  ! and OpenACC create/delete are hoisted out of the q loop.
+  if (ijob == 5 .and. gpu_contract .and. .not. use_tetra) then
+    do iq = 1, nqs
+      qrec_base = 17 + 32*(iq - 1)
+      read(uni, pos = rec_pos(qrec_base) + 4_8) nsymq, irotmq, ii, ii, nkstot, nksqtot
+      max_nkstot = max(max_nkstot, nkstot)
+    end do
+    if (max_nkstot > 0) then
+      allocate(gauss_ee(max_nsub, max_nkstot, nemax+ndemax))
+      !$acc enter data create(gauss_ee)
+      gauss_ee_gpu_persistent = .true.
+    end if
+  end if
+#endif
   do iq = 1, nqs
     xq(:) = x_q(:, iq)
     invq2 = tpiba*tpiba*(xq(1)*xq(1)+xq(2)*xq(2)+xq(3)*xq(3))
@@ -972,7 +995,9 @@ program epic
       do ii = 1, nwin
         if (.not. use_tetra) then
           ! prepare look-up table for gaussian
-          allocate(gauss_ee(nsubbnd(ii), nkstot,nemax+ndemax))
+          if (.not. gauss_ee_gpu_persistent) then
+            allocate(gauss_ee(nsubbnd(ii), nkstot,nemax+ndemax))
+          end if
           ! On CUDA builds the optional GPU-contraction mode keeps the
           ! Gaussian table on device; every host-contraction mode builds it
           ! directly with OpenMP, avoiding a device round trip.
@@ -982,7 +1007,9 @@ program epic
             ! Keep the Gaussian table on the device between construction and
             ! the sparse contraction.  The previous copyout/copyin round trip
             ! transferred one full (nband,nk,nemax) table per q/window.
-            !$acc enter data create(gauss_ee)
+            if (.not. gauss_ee_gpu_persistent) then
+              !$acc enter data create(gauss_ee)
+            end if
             !$acc data copyin(et,egrid,bpair,de,nsubbnd) present(gauss_ee)
             !$acc parallel loop collapse(2) present(et,egrid,gauss_ee) private(ibnd)
             do jj = 1, nemax+ndemax
@@ -1104,11 +1131,11 @@ program epic
         deallocate(el_ph_win)
         if (allocated(gauss_ee)) then
 #ifdef __CUDA
-          if (gpu_contract) then
+          if (gpu_contract .and. .not. gauss_ee_gpu_persistent) then
             !$acc exit data delete(gauss_ee)
           end if
 #endif
-          deallocate(gauss_ee)
+          if (.not. gauss_ee_gpu_persistent) deallocate(gauss_ee)
         end if
       enddo ! nwin
       prof_win = prof_win + (wall_time() - prof_tmp0)
@@ -1117,13 +1144,21 @@ program epic
     deallocate(xk)
     deallocate(wk)
     deallocate(et)
-    if (ijob .eq. 5 .and. allocated(gauss_ee)) deallocate(gauss_ee)
+    if (ijob .eq. 5 .and. allocated(gauss_ee) .and. .not. gauss_ee_gpu_persistent) &
+        deallocate(gauss_ee)
     if (ijob .eq. 5 .and. allocated(gauss_ep)) deallocate(gauss_ep)
     deallocate(ikks)
     deallocate(ikqs)
     deallocate(el_ph_mat)
     if (allocated(pair_of_full)) deallocate(pair_of_full)
   enddo
+#ifdef __CUDA
+  if (gauss_ee_gpu_persistent .and. allocated(gauss_ee)) then
+    !$acc exit data delete(gauss_ee)
+    deallocate(gauss_ee)
+  end if
+  gauss_ee_gpu_persistent = .false.
+#endif
   close(uni, status = 'keep')
 
 #ifdef __MPI
@@ -1279,6 +1314,7 @@ contains
     integer, intent(in) :: ii_win, iq_win
 
     integer :: ne_win, nsub, nom, mmat, ncols_per_k, ncols_k
+    integer :: gauss_nsub_stride, gauss_nk_stride
     integer :: nkchunk, nk0, nk1, nkc, nk_first, nk_last
     integer :: nb_jj, nb_cur, jj0, jj_local, jj_glob, jj_end
     integer :: kk, kk_lo, kk_hi, ikc, ik, ikk, ikq, isub, jsub
@@ -1342,6 +1378,15 @@ contains
 #else
     use_gpu_here = .false.
 #endif
+    ! The optional persistent Gaussian table has max-shape strides; pass the
+    ! true host allocation strides to the CUDA kernel instead of assuming
+    ! the active (nsub, nkstot) dimensions.
+    gauss_nsub_stride = nsub
+    gauss_nk_stride = nkstot
+    if (allocated(gauss_ee)) then
+      gauss_nsub_stride = size(gauss_ee, 1)
+      gauss_nk_stride = size(gauss_ee, 2)
+    end if
     nmax_pairs = max(1, nb_jj * nom)
     if (mpi_rank == 0 .and. epic_verbose) then
       write(6, '("    gaussian workspace: budget=",i0," MB, kchunk=",i0,' // &
@@ -1537,7 +1582,8 @@ contains
           gpu_status = epic_gpu_sparse_contract( &
               el_ph_abs_chunk, gauss_ee, wk, ikks, ikqs, &
               pair_jj_list, pair_kk_list, sum_dev, vtmp1_dev, lr_dev, &
-              mmat, nmodes, nsub, nkstot, nemax + ndemax, &
+              mmat, nmodes, nsub, gauss_nsub_stride, &
+              nkstot, gauss_nk_stride, nemax + ndemax, &
               nk0, nkc, jj0, ndemax, npairs_active, weight0_l)
           !$acc end host_data
           if (gpu_status /= 0) then

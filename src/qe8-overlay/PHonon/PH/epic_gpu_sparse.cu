@@ -23,16 +23,17 @@ namespace {
 constexpr int kWeightTile = 256;
 
 __device__ __forceinline__ double gauss_at(const double* g, int nsub,
-                                           int nkstot, int jjmax,
+                                           int nkstot, int nsub_stride,
+                                           int nkstot_stride, int jjmax,
                                            int isub, int ik, int jj) {
   if (isub < 1 || isub > nsub || ik < 1 || ik > nkstot ||
       jj < 1 || jj > jjmax) {
     return 0.0;
   }
   const size_t off = static_cast<size_t>(isub - 1) +
-                     static_cast<size_t>(nsub) *
+                     static_cast<size_t>(nsub_stride) *
                          (static_cast<size_t>(ik - 1) +
-                          static_cast<size_t>(nkstot) *
+                          static_cast<size_t>(nkstot_stride) *
                               static_cast<size_t>(jj - 1));
   return g[off];
 }
@@ -48,7 +49,8 @@ __global__ void sparse_pair_kernel(
     double* __restrict__ sum_dev,          // complex (mmat, nmax_pairs)
     double* __restrict__ vtmp1_dev,
     double* __restrict__ lr_dev,
-    int mmat, int nmodes, int nsub, int nkstot, int jjmax,
+    int mmat, int nmodes, int nsub, int nsub_stride,
+    int nkstot, int nkstot_stride, int jjmax,
     int nk0, int nkchunk, int jj0, int ndemax, int npairs_active,
     double weight0) {
   const int pair = blockIdx.x;
@@ -116,24 +118,26 @@ __global__ void sparse_pair_kernel(
         cached_ikq = ikqs[ik - 1];
         const double weight = weight0 * wk[cached_ikk - 1];
         const double g_is_kk_j =
-            gauss_at(gauss_ee, nsub, nkstot, jjmax, isub, cached_ikk,
-                     jj_glob);
+            gauss_at(gauss_ee, nsub, nkstot, nsub_stride, nkstot_stride,
+                     jjmax, isub, cached_ikk, jj_glob);
         cached_active = (g_is_kk_j > 0.0);
         if (cached_active) {
           cached_weight1 = weight * g_is_kk_j;
           cached_weight2 =
-              weight * gauss_at(gauss_ee, nsub, nkstot, jjmax, isub,
+              weight * gauss_at(gauss_ee, nsub, nkstot, nsub_stride,
+                                 nkstot_stride, jjmax, isub,
                                  cached_ikk, kk + jj_glob - ndemax);
         }
       }
       double w = 0.0;
       if (cached_active) {
         const double g_js_ikq_shift =
-            gauss_at(gauss_ee, nsub, nkstot, jjmax, jsub, cached_ikq,
-                     kk + jj_glob - ndemax);
+            gauss_at(gauss_ee, nsub, nkstot, nsub_stride, nkstot_stride,
+                     jjmax, jsub, cached_ikq, kk + jj_glob - ndemax);
         if (g_js_ikq_shift > 0.0) {
           w = cached_weight1 * g_js_ikq_shift +
-              cached_weight2 * gauss_at(gauss_ee, nsub, nkstot, jjmax,
+              cached_weight2 * gauss_at(gauss_ee, nsub, nkstot,
+                                        nsub_stride, nkstot_stride, jjmax,
                                         jsub, cached_ikq, jj_glob);
         }
         // The long-range scalar is a sum over (ikc, isub), independent of
@@ -142,11 +146,13 @@ __global__ void sparse_pair_kernel(
         // is reduced below together with the other pair bookkeeping.
         if (jsub == 1) {
           const double g_is_ikq_shift =
-              gauss_at(gauss_ee, nsub, nkstot, jjmax, cached_isub,
-                       cached_ikq, kk + jj_glob - ndemax);
+              gauss_at(gauss_ee, nsub, nkstot, nsub_stride, nkstot_stride,
+                       jjmax, cached_isub, cached_ikq,
+                       kk + jj_glob - ndemax);
           if (g_is_ikq_shift > 0.0) {
             lr_acc += cached_weight1 * g_is_ikq_shift +
                       cached_weight2 * gauss_at(gauss_ee, nsub, nkstot,
+                                                nsub_stride, nkstot_stride,
                                                 jjmax, cached_isub,
                                                 cached_ikq, jj_glob);
           }
@@ -242,7 +248,9 @@ extern "C" int epic_gpu_sparse_contract(
     int mmat,
     int nmodes,
     int nsub,
+    int nsub_stride,
     int nkstot,
+    int nkstot_stride,
     int jjmax,
     int nk0,
     int nkchunk,
@@ -264,8 +272,9 @@ extern "C" int epic_gpu_sparse_contract(
 
   sparse_pair_kernel<<<npairs_active, threads>>>(
       el_ph_abs, gauss_ee, wk, ikks, ikqs, pair_jj_list, pair_kk_list,
-      sum_dev, vtmp1_dev, lr_dev, mmat, nmodes, nsub, nkstot, jjmax,
-      nk0, nkchunk, jj0, ndemax, npairs_active, weight0);
+      sum_dev, vtmp1_dev, lr_dev, mmat, nmodes, nsub, nsub_stride,
+      nkstot, nkstot_stride, jjmax, nk0, nkchunk, jj0, ndemax,
+      npairs_active, weight0);
   err = cudaGetLastError();
   if (err != cudaSuccess) return static_cast<int>(err);
   err = cudaDeviceSynchronize();
