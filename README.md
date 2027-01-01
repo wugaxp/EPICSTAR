@@ -213,7 +213,13 @@ legacy spherical path is preserved byte-for-byte in behavior.
 
 The qdir path still evaluates the Fröhlich rate with the existing
 isotropic effective-mass formula per direction; full anisotropic band
-effective masses and 2D `loto_2d` are not yet included.
+effective masses are not yet included.  The current Frohlich path is a 3D
+model: the `loto_2d` namelist flag does **not** activate the 2D dipolar EPI
+formalism of Deng–Wu et al., arXiv:2010.02437.  The 2D Q2D model requires
+\(\alpha^{2D}=c(\epsilon^\infty-1)/(4\pi)\), the out-of-plane
+`S_{\kappa mn}` wavefunction term, and a separate Keldysh-screened kernel;
+see `docs/VALIDATION_AND_ROADMAP.md` §5 for the detailed compatibility
+analysis and staged implementation plan.
 
 #### `tau.epic.x`
 

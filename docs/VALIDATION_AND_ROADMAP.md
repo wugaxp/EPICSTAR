@@ -102,12 +102,16 @@ References used for the positioning table and background comparisons:
 
 ### P0: highest-value physics/coverage gaps
 
-1. **Full anisotropic polar/LO-TO validation.** The optional
-   `epic.dyn1.froh.qdir` path now stores directional frequencies/couplings and
-   `tau.epic.x` consumes them, but the Fröhlich rate still uses an isotropic
-   effective-mass convention and nearest-direction matching; a full
-   anisotropic dielectric/effective-mass tensor and 2D `loto_2d` path are not
-   implemented.  Validate on GaAs/ZnO and compare with EPW/Perturbo/AMSET.
+1. **Full anisotropic polar/LO-TO validation, including 2D polar materials.**
+   The optional `epic.dyn1.froh.qdir` path now stores directional
+   frequencies/couplings and `tau.epic.x` consumes them, but the Fröhlich rate
+   still uses an isotropic effective-mass convention and nearest-direction
+   matching; a full anisotropic dielectric/effective-mass tensor is not
+   implemented.  The 3D path is not a 2D Q2D model; see
+   [§5](#5-two-dimensional-polar-electron-phonon-coupling) for the
+   arXiv:2010.02437 (Deng–Wu et al.) route and its explicit wavefunction
+   requirements.  Validate 3D polar materials on GaAs/ZnO and 2D materials on
+   MoS2/graphane against EPW/Perturbo/AMSET and the published Q2D benchmarks.
 2. **Full-tensor PIE and anisotropic analytic bands.** The analytical
    high-throughput mode has an opt-in isotropic scalar PIE channel; a complete
    cubic piezoelectric tensor/Christoffel orientation average and warped
@@ -157,3 +161,144 @@ No correctness regression was found in the local checks summarized above;
 the remaining items are coverage, external validation, performance, and
 documented physics approximations rather than unresolved failures of the
 tested paths.
+
+## 5. Two-dimensional polar electron-phonon coupling
+
+The authors' earlier 2D dipolar EPI work, *Ab initio dipolar electron-phonon
+interactions in two-dimensional materials* (T. Deng, G. Wu, W. Shi, Z. M.
+Wong, J.-S. Wang, S.-W. Yang), is directly relevant to the LO-TO/2D item:
+
+- arXiv: <https://arxiv.org/abs/2010.02437>
+- Local source/PDF used for this audit:
+  `/home/wug/arxiv2010.02437/paper.pdf` and
+  `/home/wug/arxiv2010.02437/src/RevisedManuscript.tex`.
+
+### 5.1 What the paper provides
+
+For a 2D slab in a periodic cell of area \(A\) and height \(c=\Omega/A\),
+the in-plane 2D polarizability tensor is
+
+\[
+\alpha^{2D}_{ij} = \frac{c\,(\epsilon^{\infty}_{ij}-1)}{4\pi}.
+\]
+
+The Keldysh-like Coulomb potential and its dipole derivative give the Q2D
+dipolar electron-phonon vertex (paper Eqs. (3)-(5)):
+
+\[
+\phi(\mathbf r_\parallel,z) =
+\frac{2\pi}{NA}\sum_{\mathbf Q}\frac{e^{-|\mathbf Q||z|}
+e^{i\mathbf Q\cdot\mathbf r}}
+{|\mathbf Q| + 2\pi\,\hat{\mathbf Q}\cdot\alpha^{2D}\cdot\hat{\mathbf Q}\,|\mathbf Q|^2}
+\]
+
+\[
+g^{\mathrm{dip,Q2D}}_{mn\nu}(\mathbf k,\mathbf q)
+=
+i\frac{2\pi}{A}\sum_{\mathbf Q=\mathbf q+\mathbf G_\parallel}
+\sum_\kappa
+\left(\frac{\hbar}{2NM_\kappa\omega_{\nu\mathbf q}}\right)^{1/2}
+\frac{e^{-i\mathbf Q\cdot\boldsymbol\tau_\kappa}}
+{1+2\pi\,\hat{\mathbf Q}\cdot\alpha^{2D}\cdot\hat{\mathbf Q}\,|\mathbf Q|}
+\left[
+\hat{\mathbf Q}M_{\kappa mn}(\mathbf k,\mathbf Q)
++i\hat{\mathbf z}S_{\kappa mn}(\mathbf k,\mathbf Q)
+\right]
+\cdot\mathbf Z_\kappa^*\cdot\mathbf e_{\kappa\nu}(\mathbf q),
+\]
+
+with
+
+\[
+M_{\kappa mn}(\mathbf k,\mathbf Q)=
+\left\langle\psi_{m\mathbf k+\mathbf q}
+\left|e^{-|\mathbf Q||z-z_\kappa|}e^{i\mathbf Q\cdot\mathbf r}\right|
+\psi_{n\mathbf k}\right\rangle ,
+\]
+
+\[
+S_{\kappa mn}(\mathbf k,\mathbf Q)=
+\left\langle\psi_{m\mathbf k+\mathbf q}
+\left|\operatorname{sgn}(z-z_\kappa)e^{-|\mathbf Q||z-z_\kappa|}
+e^{i\mathbf Q\cdot\mathbf r}\right|\psi_{n\mathbf k}\right\rangle .
+\]
+
+The first term is the in-plane longitudinal dipole; the second term is the
+out-of-plane dipole and is essential in quasi-2D materials.  The paper shows
+that a 3D Fröhlich model is inadequate for 2D materials, and that the
+out-of-plane contribution can dominate even in graphane/fluorinated graphene
+where in-plane Born charges are small.  The paper further uses
+\(e^{-|\mathbf Q||z-z_\kappa|}\!\to\!1\) and Wannier-Fourier interpolation for
+\(M\) and \(S\) in its EPW implementation.
+
+### 5.2 Compatibility with EPIC STAR's no-Wannier path
+
+The current EPIC STAR polar path is a **3D** long-range correction:
+
+- `frohlich.x` writes mode frequencies and \(q^2|g^L|^2\), computed from the
+  3D anisotropic dielectric dyadic and Born effective charges;
+- `epic.x` subtracts this 3D long-range term from `epa.k` (or uses the qdir
+  table);
+- `tau.epic.x` adds the analytic 3D Fröhlich rate using the 3D angular
+  integral.
+
+Consequently, the formulas above **cannot be implemented by simply setting
+the existing `loto_2d` namelist flag**:
+
+1. The current `lfroh` gamma angular-average branch does not consume
+   `loto_2d` to change the polarization kernel; the flag only appears in the
+   legacy non-gamma print branch.  It is not the paper's Q2D model.
+2. In 2D, `g_dip` is finite as \(Q\to0\) (screened by
+   \(1/(1+2\pi\alpha^{2D}Q)\)) rather than the 3D \(1/Q\) Fröhlich
+   singularity.  The current `tau.epic.x` 3D \(1/Q^2\) angular integral and
+   `q^2|g^L|^2` table cannot represent it.
+3. The paper's out-of-plane term needs \(M_{\kappa mn}\) and especially
+   \(S_{\kappa mn}\), which depend on the perpendicular wavefunction
+   distribution \(z-z_\kappa\).  `epa.k`/`epic.x` currently contain
+   band-resolved electron-phonon matrix elements and eigenvalues but not
+   wavefunction \(z\)-moments or the \(M/S\) overlaps.  EPIC STAR therefore
+   cannot obtain the out-of-plane term from its existing files alone.
+
+### 5.3 Recommended implementation route (preserve no-Wannier)
+
+A staged implementation can use the paper's equations without adopting
+Wannier interpolation for the whole transport calculation:
+
+1. **2D polar input/table (`frohlich.x`).** Add an explicit opt-in 2D mode
+   (e.g. `lfroh_2d`/`dipole_2d`) that reads the slab height \(c\), in-plane
+   area \(A\), macroscopic \(\epsilon^\infty\), and Born charges \(\mathbf Z^*\);
+   writes a distinct `prefix.dyn1.froh.q2d` containing
+   \(\alpha^{2D}\), direction-resolved mode frequencies, mode effective-charge
+   vectors (in-plane and out-of-plane), and a format/version tag.  This is a
+   new file, not a reinterpretation of the existing 3D `.froh.qdir`.
+2. **Wavefunction overlaps/moments (`epa.x`/`ph.x` or a direct post-processing
+   helper).** For the coarse k/q grid used by EPA, compute the required
+   \(M_{\kappa mn}\) and \(S_{\kappa mn}\) (or at least the band-diagonal
+   intraband values used by EPA) directly from QE wavefunctions.  This keeps
+   EPIC STAR free of Wannier projection; alternatively, the paper's
+   Wannier-Fourier implementation can be used only as an external reference
+   for validation.
+3. **Consistent subtraction/addition.** `epic.x` must subtract the 2D
+   dipolar term from `epa.k` only if that term is present in the DFPT matrix
+   elements; otherwise it must add it at the rate stage.  An explicit
+   `q2d` switch and double-counting guard are required, analogous to the
+   existing 3D qdir marker.
+4. **2D scattering kernel (`tau.epic.x`).** Add a separate 2D q integral with
+   the Keldysh factor \(1/(1+2\pi\,\hat{\mathbf Q}\alpha^{2D}\hat{\mathbf Q}|\mathbf Q|)\),
+   correct 2D phase-space/effective-mass conventions, and the out-of-plane
+   \(S\) contribution.  It must not reuse the 3D Fröhlich angular formula.
+5. **Validation.** Reproduce the paper's MoS2 and graphane/fluorinated
+   graphene trends, test vacuum-height convergence and 2D Coulomb truncation,
+   and compare with EPW/Wannier results and DFPT.  Also verify that a 3D
+   bulk limit recovers the existing 3D path.
+
+### 5.4 Practical boundary
+
+An in-plane-only Q2D screening toy mode (set \(M_{mn}\approx\delta_{mn}\),
+drop \(S\)) could be added quickly for a rough 2D LO estimate, but it would
+not be the full paper model and would miss the out-of-plane dipoles that the
+paper shows can dominate.  It should not be presented as a quantitative Q2D
+implementation.  The full out-of-plane Q2D path requires the wavefunction
+\(M/S\) data described above; until that is implemented, EPIC STAR's 3D
+`frohlich`/`qdir` path remains restricted to 3D (or thick-slab) polar
+materials and the 2D dipolar roadmap item remains explicitly open.

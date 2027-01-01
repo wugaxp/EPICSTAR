@@ -662,7 +662,11 @@ record:
   `<prefix>.epic.qdir` files and averages the analytic Frohlich rate over the
   directional frequencies/couplings; otherwise it retains the legacy
   spherical path.  The same effective-mass formula is used per direction;
-  anisotropic band masses and 2D `loto_2d` remain explicit future work.
+  anisotropic band masses remain explicit future work.  The 3D `.froh`
+  path is also not a 2D Q2D model: the inherited `loto_2d` flag does not
+  activate arXiv:2010.02437's 2D Keldysh/out-of-plane-dipole formalism
+  (which needs wavefunction `M/S` matrix elements); see
+  `docs/VALIDATION_AND_ROADMAP.md` §5.
 
 Validation performed:
 

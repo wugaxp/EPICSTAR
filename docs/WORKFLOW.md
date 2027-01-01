@@ -175,6 +175,14 @@ This creates `prefix.dyn1.froh` (legacy spherical average) and
 `|q|^2|g^L|^2` on the `nmesh` Simpson grid).  Si/SiGe is nonpolar; omit this
 step and leave the `.froh` filename blank in `tau.epic.x` input.
 
+**2D polar materials:** the current path is 3D.  The `loto_2d` namelist flag
+does not implement the Q2D dipolar formalism of Deng–Wu et al.
+(arXiv:2010.02437), which needs the 2D polarizability
+\(\alpha^{2D}=c(\epsilon^\infty-1)/(4\pi)\), the out-of-plane
+\(S_{\kappa mn}\) wavefunction matrix elements, and a Keldysh-screened
+2D kernel.  See `VALIDATION_AND_ROADMAP.md` §5; do not use the 3D `.froh`
+record as a quantitative 2D polar model.
+
 ### Step 3 - SCF with empty bands
 
 Re-run `pw.x` with the same k grid and a sufficient number of empty bands:
