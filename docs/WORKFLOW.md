@@ -857,3 +857,80 @@ Before trusting a production mobility:
 
 For the upstream benchmark files and the differences expected after the
 audit fixes, see [`AUDIT.md`](AUDIT.md).
+
+## 10. Optional k-resolved iterative BTE / MRTA
+
+### 10.1 Scope and boundary
+
+`tau.epic.x` uses the energy-averaged generalized Eliashberg functions and
+therefore evaluates RTA/SMRTA.  The EPIC STAR energy-averaging step discards
+the k- and angle-resolved scattering kernel needed for a true MRTA or
+iterative BTE.  Do not infer an iterative correction from `epic.g2` without
+additional angular information.
+
+For users who have a k-resolved linearized collision kernel (for example from
+EPW/Perturbo, a k-resolved export, or a model calculation), use the optional
+companion solver:
+
+```bash
+python scripts/iterative_bte.py input.npz --methods rta,mrta,iterative
+```
+
+It computes the RTA, momentum-relaxation-time (MRTA) and iterative-BTE
+conductivity/mobility tensors in one pass, without modifying the native
+fast EPIC STAR workflow or requiring Wannier projection inside EPIC STAR.
+
+### 10.2 NPZ input schema
+
+Required arrays:
+
+| key | shape | meaning |
+|---|---|---|
+| `energies_eV` | `(nstate,)` | band energy in eV (used to construct Fermi occupation if needed) |
+| `velocities_m_s` | `(nstate,3)` | band velocity in m/s |
+| `weights` | `(nstate,)` | BZ integration weights; for a full uniform grid `sum(weights)` is the number of represented bands (normally one per active carrier branch) |
+| `volume_A3` | scalar | unit-cell volume in Angstrom^3 |
+| `occupations` | `(nstate,)` | equilibrium occupation in `[0,1]` (or supply `temperature_K` and `mu_eV` instead) |
+| `W_i`, `W_j`, `W_v` | sparse triplets | symmetric linearized collision kernel in s^-1, off-diagonal `i != j` |
+| `W` | dense `(n,n)` | alternative to sparse triplets; must be symmetric |
+
+Optional: `temperature_K` (used if `occupations` is absent), `mu_eV`, and
+`carrier_density_m3` (overrides the mobility denominator; otherwise
+`sum(weights*occupations)/volume` is used).  The diagonal of `W` is ignored
+and reset to zero; negative or non-symmetric kernels are rejected.
+
+The kernel convention is
+
+\[
+W_{ij}=P_{ij}f_i(1-f_j)=W_{ji},
+\]
+
+the symmetric linearized detailed-balance kernel.  With
+\(b_i^\beta=v_{i\beta} f_i(1-f_i)\), the solver evaluates
+
+\[
+L_{ii}=\sum_{j\ne i}W_{ij},\quad L_{ij}=-W_{ij},\quad L\chi^\beta=b^\beta,
+\]
+
+and
+
+\[
+\sigma_{\alpha\beta}=\frac{e^2}{k_BT V}\sum_i w_i v_{i\alpha}f_i(1-f_i)\chi_i^\beta.
+\]
+
+RTA uses only the diagonal `L_ii`; MRTA uses the momentum-weighted diagonal
+`sum_j W_ij (1 - cos theta_ij)`; iterative BTE solves the full `L` matrix
+with the constant-mode gauge removed when the kernel conserves particle
+number.  A non-zero residual or asymmetry is reported in the JSON output.
+
+### 10.3 Local validation
+
+```bash
+python scripts/validate_iterative_bte.py
+```
+
+The validation tests an exact two-state backscattering model
+(`iterative = MRTA = 0.5 RTA`), an isotropic sphere (`MRTA = iterative` and
+the `1/(1-a/3)` angular trend), an independent dense linear solve of a
+random symmetric kernel, and rejection of a non-symmetric kernel.  This is
+an optional solver; it does not alter the default SMRTA `tau.epic.x` results.

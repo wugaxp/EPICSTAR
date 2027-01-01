@@ -326,6 +326,28 @@ effective-mass approximation, not an ab-initio defect calculation;
 `scripts/validate_neutral_impurity.py` checks the SI prefactor against an
 independent implementation.
 
+#### Optional k-resolved iterative BTE / MRTA (external kernel)
+
+The native EPIC STAR route remains the fast, energy-averaged SMRTA
+calculation.  A true momentum-relaxation (MRTA) or iterative-BTE correction
+requires the k- and angle-resolved linearized collision kernel
+`W_ij = P_ij f_i(1-f_j)`; the energy-averaged `epic.g2` tables do not retain
+that angular information.  We therefore provide an optional companion solver,
+`scripts/iterative_bte.py`, rather than silently manufacturing an
+energy-only iterative correction.
+
+The solver reads a self-contained NPZ file with band energies, velocities,
+BZ weights, occupations (or temperature plus chemical potential), the unit-cell
+volume, and a sparse symmetric `W` kernel.  It reports RTA, MRTA and
+iterative-BTE conductivity and mobility tensors, including a residual and
+tensor-symmetry diagnostic.  It is meant for k-resolved collision kernels
+from EPW/Perturbo, a future k-resolved EPIC export, or model calculations;
+it does not add Wannier interpolation to EPIC STAR and does not change the
+default `tau.epic.x` workflow.  See `docs/WORKFLOW.md` for the NPZ schema and
+`scripts/validate_iterative_bte.py` for the local validation suite (exact
+two-state backscattering model, isotropic sphere MRTA/iterative check,
+independent dense solve, and non-symmetric-kernel rejection).
+
 ### Output files and conventions
 
 `epic.x` generates `prefix.epic.g2` (generalized Eliashberg function),

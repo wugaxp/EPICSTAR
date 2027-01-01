@@ -798,3 +798,34 @@ parameterization:
   the independent Python table formula was 1.6e-6. A generic renamed-species
   table and the constant-potential input both ran and produced the expected
   total-rate columns; legacy `published`/`r2scan` paths remained unchanged.
+
+### 1.10 Optional k-resolved iterative BTE / MRTA
+
+- Added `scripts/iterative_bte.py`, a self-contained k-resolved companion
+  solver consuming a symmetric linearized collision kernel `W_ij` (NPZ) plus
+  velocities, weights, occupations and volume.  It computes RTA, MRTA and
+  iterative-BTE conductivity/mobility tensors.
+- Why a companion tool: the native `epic.g2` tables are energy-averaged and
+  do not contain the angular/k-resolved collision operator required for a
+  genuine iterative BTE or MRTA correction.  `tau.epic.x` therefore remains
+  unchanged SMRTA/CRTA; no silent approximate iterative mode was added.
+- Kernel convention: `W_ij = P_ij f_i(1-f_j) = W_ji` in s^-1, source
+  `b_i^beta = v_i,beta f_i(1-f_i)`, liability `L=diag(sum_j W_ij)-W`, and
+  conductivity `e^2/(kBT V) sum_i w_i v_i,a f_i(1-f_i) chi_i,beta`.
+  MRTA uses the angular-weighted diagonal `sum_j W_ij(1-cos theta_ij)`;
+  iterative BTE solves the full system with constant-mode gauge treatment.
+- Validation (`scripts/validate_iterative_bte.py`, local, no remote jobs):
+  - exact two-state backscattering model gives `RTA/RTA = 1`,
+    `iterative/RTA = MRTA/RTA = 0.5` (expected rate doubles);
+  - isotropic sphere: `MRTA/iterative` agree within 2% at `a=0` and the
+    `a=0.5` ratio follows `1/(1-a/3) = 1.2` within 8% on the 512-point
+    Fibonacci sphere;
+  - random symmetric 20-state kernel: iterative result matches an
+    independent dense gauge-fixed solve to `2e-12` max relative difference;
+  - non-symmetric kernel is rejected with a ValueError.
+- Boundary: a true first-principles iterative BTE/MRTA run still requires a
+  k-resolved kernel from a source that retains it (EPW/Perturbo or a future
+  k-resolved EPIC output); the companion solver does not generate that
+  kernel from energy-averaged `epic.g2` and does not add Wannier overhead to
+  the fast native path.  MRTA for inelastic kernels uses the standard
+  angular-weighted diagonal convention and should be interpreted accordingly.

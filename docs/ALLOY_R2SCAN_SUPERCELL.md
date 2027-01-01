@@ -42,7 +42,10 @@ Out of scope for the first pass:
 - SOC/spinor defect wavefunctions;
 - strained alloys and composition-dependent lattice relaxation beyond the
   chosen VCA lattice;
-- adding k-resolved RTA, iterative BTE, or Wannier interpolation to EPIC STAR.
+- adding k-resolved RTA, iterative BTE, or Wannier interpolation to the
+  native EPIC STAR alloy workflow; an optional standalone k-resolved
+  companion solver (`scripts/iterative_bte.py`) now covers external
+  k-resolved kernels without changing the energy-averaged alloy path.
 
 The existing EPIC STAR electron-phonon/transport pipeline is unchanged. The
 r2SCAN work only produces a new parameter table for the elastic alloy rate in

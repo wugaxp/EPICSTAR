@@ -219,6 +219,18 @@ the condensed sequence is:
   experimental opt-in because Fourier interpolation of degenerate spinor
   bands is not yet production-validated (use BoltzTraP/TETRA for SOC).
 
+## Optional k-resolved iterative BTE / MRTA
+
+EPIC STAR's native `tau.epic.x` path remains SMRTA (or CRTA) with energy-averaged
+Eliashberg functions.  The optional `scripts/iterative_bte.py` reads a
+k-resolved symmetric linearized collision kernel (`W_ij` in s^-1) plus
+energies, velocities, BZ weights, occupations and volume, and solves RTA,
+MRTA and iterative BTE locally.  It is a boundary-preserving companion tool:
+the native `epic.g2` does not contain angular information, so no silent
+energy-space approximation is injected into production `tau.epic.x` runs.
+See `docs/WORKFLOW.md` §10 and `docs/AUDIT.md` §1.10; validate with
+`python scripts/validate_iterative_bte.py`.
+
 ## GPU acceleration and performance
 
 - `pw.x` and `ph.x` use the `dm_qe` CUDA/OpenACC build; the `ph.x` EPA stage
