@@ -1027,3 +1027,91 @@ scattering, anisotropic warped valence bands, wavefunction overlap integrals,
 polar piezoelectric (PIE) scattering, and spinor/SOC band reconstruction.
 It is suitable for rapid screening and independent order-of-magnitude checks;
 quantitative SiGe production remains on the DFPT EPA path.
+
+
+## 12. Cross-code validation and regression suite
+
+### 12.1 Suite command
+
+```bash
+python scripts/run_validation_suite.py \
+    --tool-dir /path/to/QE/bin \
+    [--manifest cross_code_manifest.json] \
+    [--report-json suite.json --report-md suite.md]
+```
+
+`run_validation_suite.py` always checks:
+
+- Python syntax of all scripts in `scripts/`;
+- `validate_iterative_bte.py`;
+- `validate_analytical_transport.py`;
+- `cross_code_benchmark.py --self-test`;
+- optional external-tool probe for `epic.x`, `tau.epic.x`, `frohlich.x`,
+  `pw.x`, `ph.x`, `epw.x`, `perturbo`, `phoebe`, `amset` and common Python
+  modules.
+
+Data-dependent validators (`validate_alloy_table.py`,
+`validate_frohlich_qdir.py`, `validate_neutral_impurity.py`,
+`validate_onsager_direct.py`, `validate_optimized_tetra.py`,
+`validate_soc.py`) are explicitly reported as `skipped` in a clean checkout;
+run them directly with the corresponding completed calculation directory or
+include their results in a benchmark manifest.  A manifest failure or a
+required external-code comparison failure returns a non-zero exit status;
+missing optional tools are reported as `skipped`.
+
+### 12.2 Cross-code manifest format
+
+`scripts/cross_code_benchmark.py` accepts JSON with schema
+`EPICSTAR_CROSS_CODE_V1`:
+
+```json
+{
+  "schema": "EPICSTAR_CROSS_CODE_V1",
+  "cases": [
+    {
+      "name": "Si electron benchmark",
+      "epicstar": {
+        "mobility_dat": "run/si.mobility.dat",
+        "selector": {"mu_eV": 6.5},
+        "component": "xx"
+      },
+      "reference": {
+        "code": "EPW",
+        "value": 1213.0,
+        "unit": "cm2/Vs"
+      },
+      "relative_tolerance": 0.10
+    }
+  ]
+}
+```
+
+Supported `epicstar`/`reference` sources:
+
+- `value` with `unit` (`cm2/Vs` or `m2/Vs`);
+- `json` path + dotted `key` (for example `results.0.mobility_cm2_Vs`);
+- `mobility_dat` path + selector (`{"mu_eV": ...}`,
+  `{"carrier_density_m3": ...}`, or `{"row": i}`) + tensor component
+  (`xx/xy/xz/yy/yz/zz`);
+- `sigma_dat` path converted to mobility via
+  \(\mu=|\sigma|/(e n)\) (the file must have a non-zero carrier density at
+  the selected row).
+
+Relative file paths are resolved relative to the manifest.  A case may set
+`requires_code`; if that executable/module is not detected by the probe, the
+case status is `skipped` with an explicit reason rather than a false failure.
+The report contains all values, relative/absolute differences, tolerances,
+metadata, and a Markdown table useful as a regression record.
+
+### 12.3 Known local status and boundaries
+
+The suite and comparator were tested in the local checkout.  The local tool
+probe currently finds the QE/EPIC STAR binaries under `/home/wug/QE-dm/bin`
+(`epic.x`, `tau.epic.x`, `frohlich.x`, `pw.x`, `ph.x`, `epw.x`); `amset`,
+`phoebe`, and `perturbo` are not installed in the local Python environment or
+on `PATH`.  No external-code benchmark is fabricated in that situation: the
+suite reports these external references as skipped until a manifest with
+available outputs/values is supplied.  The cross-code self-test checks
+pass/fail/skip handling, JSON parsing, `mobility.dat` and `sigma.dat`
+conversion, and tolerance arithmetic.  Data-dependent validators remain
+available for direct use on completed calculations.

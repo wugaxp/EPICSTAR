@@ -385,6 +385,28 @@ checks the exact constant-tau Drude limit, independent angular quadratures
 for POP and Brooks-Herring rates, mixed channels, and the DFPT-EPA exclusion.
 See `docs/WORKFLOW.md` section 11 for the schema and limitations.
 
+
+#### Cross-code validation and regression suite
+
+Run the local self-contained regression checks and optional external-code
+probe/report with:
+
+```bash
+python scripts/run_validation_suite.py --tool-dir /path/to/QE/bin
+python scripts/run_validation_suite.py --manifest cross_code_manifest.json \
+    --tool-dir /path/to/QE/bin --report-json suite.json --report-md suite.md
+```
+
+The suite compiles all scripts, runs the iterative-BTE and analytical-mode
+validations plus the cross-code comparator self-test, and reports optional
+executables/modules (`epic.x`, `tau.epic.x`, `frohlich.x`, `pw.x`, `ph.x`,
+`epw.x`, `perturbo`, `phoebe`, `amset`) without failing when they are absent.
+A manifest with schema `EPICSTAR_CROSS_CODE_V1` compares EPIC STAR values
+(numeric, JSON, `*.mobility.dat`, or `*.sigma.dat`) against EPW/Perturbo/
+Phoebe/AMSET/experimental reference values with explicit relative/absolute
+tolerances.  Data-dependent validators are listed as skipped unless invoked
+directly with their input files.  See `docs/WORKFLOW.md` section 12.
+
 ### Output files and conventions
 
 `epic.x` generates `prefix.epic.g2` (generalized Eliashberg function),

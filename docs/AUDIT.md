@@ -882,6 +882,35 @@ parameterization:
   so the validation is against independent SI formulas/quadrature rather than
   a direct AMSET numerical benchmark.
 
+
+### 1.12 Cross-code validation and regression suite (P2 #10)
+
+- Added `scripts/cross_code_benchmark.py` (schema `EPICSTAR_CROSS_CODE_V1`)
+  to compare EPIC STAR values with explicit EPW/Perturbo/Phoebe/AMSET/
+  experiment references using numeric, JSON, `*.mobility.dat` and
+  `*.sigma.dat` sources, component/energy/density selectors, unit conversion,
+  and relative/absolute tolerances.  Missing optional tools marked by
+  `requires_code` become explicit `skipped` cases.
+- Added `scripts/run_validation_suite.py` (schema
+  `EPICSTAR_VALIDATION_SUITE_V1`) to run syntax compilation, iterative-BTE
+  validation, analytical-transport validation, cross-code self-test,
+  optional external-tool probe and optional manifest comparison.  Data-
+  dependent validators are reported as skipped unless called directly.
+- Local results (no remote jobs):
+  - `cross_code_benchmark.py --self-test`: pass (JSON pass/fail, sigma->mobility
+    conversion, missing-tool skip);
+  - local manifest comparing `epicstar_smoke/si.mobility.dat` with
+    `epicstar_smoke/si.sigma.dat` at `mu=6.92 eV`: pass;
+  - suite summary: 5 pass, 0 fail, 6 explicit data-validator skips;
+  - tool probe under `--tool-dir /home/wug/QE-dm/bin`: `epic.x`,
+    `tau.epic.x`, `frohlich.x`, `pw.x`, `ph.x`, `epw.x` found;
+    `perturbo`, `phoebe`, `amset` not found.
+- Boundary: no numerical cross-code comparison with EPW/Perturbo/Phoebe/AMSET
+  is claimed for this machine because those Python packages are not installed;
+  the suite provides the manifest/parsing/probe infrastructure and skips
+  unavailable references transparently.  EPW executable availability is
+  probed but running a full EPW benchmark remains an explicit external step.
+
 ### 3.5 2027-01 MPI/I/O hardening (P1 #7 partial)
 
 - **`epic.x` record-index broadcast.** With MPI enabled, rank 0 now scans the

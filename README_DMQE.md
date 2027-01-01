@@ -466,3 +466,15 @@ constant-alloy parameters, plus temperature and carrier-density arrays.  It
 does not read `epic.g2` and rejects `dfpt_epa=true` configs; use it instead of
 the DFPT EPA workflow, never as an additional default channel.  See
 `docs/WORKFLOW.md` section 11 and `scripts/validate_analytical_transport.py`.
+
+### Cross-code validation and regression suite
+
+`scripts/cross_code_benchmark.py` probes optional external codes/packages and
+compares EPIC STAR mobility values with EPW/Perturbo/Phoebe/AMSET/experimental
+references using explicit JSON manifests (`EPICSTAR_CROSS_CODE_V1`).
+`scripts/run_validation_suite.py` runs the self-contained validators,
+cross-code self-test and optional manifest; unavailable external tools are
+reported as skipped rather than failing.  On the local machine the probe finds
+`epic.x`, `tau.epic.x`, `frohlich.x`, `pw.x`, `ph.x`, and `epw.x` under
+`/home/wug/QE-dm/bin`, while `amset`, `phoebe`, and `perturbo` are not
+installed.  See `docs/WORKFLOW.md` section 12.
