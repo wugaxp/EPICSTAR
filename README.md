@@ -179,8 +179,26 @@ are:
 | `nmesh` | number of angular sampling points for the spherical average of the Frohlich interaction strength; forced to an odd value internally |
 
 For Si/SiGe (nonpolar) no `.froh` file is needed. For polar materials,
-`frohlich.x` writes `prefix.dyn1.froh` containing mode frequencies,
-`|q|^2|g^L|^2`, and the spherical-averaged dielectric constant.
+`frohlich.x` writes two compatible records:
+
+- `prefix.dyn1.froh`: the legacy spherical-average mode frequencies,
+  `|q|^2|g^L|^2`, and dielectric constant;
+- `prefix.dyn1.froh.qdir`: q-direction-resolved frequencies and
+  `|q|^2|g^L|^2` on the `nmesh x nmesh` angular quadrature, with Simpson solid-angle weights (normalized by `tau.epic.x`).
+
+The qdir record keeps the directional LO/TO mode mixing and anisotropic
+dielectric response that are lost by the spherical average.  To use it,
+append the qdir filename as an optional **9th line** to `epic.in`.  `epic.x`
+then subtracts the q-direction-weighted long-range term from `g2` and writes
+`prefix.epic.qdir`; the legacy `.epic.invq2` record is written as zeros in
+this mode.  `tau.epic.x` automatically selects the qdir path when both
+`prefix.dyn1.froh.qdir` and `prefix.epic.qdir` exist, and skips the legacy
+`epic.invq2` subtraction.  If the 9th line or qdir files are absent, the
+legacy spherical path is preserved byte-for-byte in behavior.
+
+The qdir path still evaluates the Fröhlich rate with the existing
+isotropic effective-mass formula per direction; full anisotropic band
+effective masses and 2D `loto_2d` are not yet included.
 
 #### `tau.epic.x`
 
@@ -201,7 +219,10 @@ If line 5 contains a second number (fixed carrier density), one chemical
 potential is found by bisection and the chemical-potential scan is disabled.
 If a `.froh` file is provided it overwrites `eps_r`. In CRTA mode the
 `.epic.g2` header is still read for the VBM/CBM band edges; `tau.dat` and
-`invtau.dat` are not emitted.
+`invtau.dat` are not emitted.  When `prefix.epic.qdir` and
+`prefix.dyn1.froh.qdir` exist, `tau.epic.x` uses the direction-resolved
+Fröhlich rate and does not read `epic.invq2`; use the same `.froh` name
+that was passed to `frohlich.x`.
 
 #### M-A/F alloy scattering in `tau.epic.x`
 

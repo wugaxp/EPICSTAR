@@ -619,3 +619,40 @@ system size; run the target GaAs/polar case with `OMP_NUM_THREADS=1` and
   Seebeck signs and the new `tf-eph`/`imp` dielectric-line requirement differ
   from older upstream examples; update any legacy analysis scripts that
   assumed signed negative hole densities or opposite Seebeck signs.
+
+
+### 1.5 q-direction-resolved Frohlich update
+
+The polar/Frohlich path was extended without changing the legacy spherical
+record:
+
+- `frohlich.x` now also writes `fildyn.froh.qdir`: directional mode
+  frequencies and `|q|^2|g^L|^2`, with Simpson solid-angle weights (normalized by `tau.epic.x`), on the `nmesh x nmesh` grid.  The legacy `.froh` record and its
+  spherical average remain valid.
+- `epic.x` accepts an optional 9th input line naming the qdir table.  It
+  weights the long-range subtraction by the direction-dependent vertex per q
+  point, subtracts it from `g2`, writes `prefix.epic.qdir` and writes a zero
+  legacy `.epic.invq2` record.  Without line 9 the previous spherical path is
+  unchanged.
+- `tau.epic.x` detects the matching `<frohname>.qdir` and
+  `<prefix>.epic.qdir` files and averages the analytic Frohlich rate over the
+  directional frequencies/couplings; otherwise it retains the legacy
+  spherical path.  The same effective-mass formula is used per direction;
+  anisotropic band masses and 2D `loto_2d` remain explicit future work.
+
+Validation performed:
+
+| Test | Result |
+|---|---|
+| GaAs isotropic, `nmesh=101`: qdir weights sum and weighted averages | weights `0.999999`; mode-6 frequency/vertex agree with legacy `.froh` to output precision |
+| Synthetic anisotropic dielectric (`eps = diag(15,11,18)`) | directional mode-6 frequencies `287.26-296.12 cm^-1` and vertex `4.12e-4-1.07e-3 eV^2 Ang^-2`; weighted average reproduces legacy scalar to `<3e-7` relative |
+| `epic.x` constant qdir vertex (`c2=1e-3`) on Si `fr00.epa.k` | `g2` equals the legacy output minus `invq2*c2` to `9.5e-7` absolute; marker written; legacy `invq2` is zero |
+| `tau.epic.x` isotropic GaAs qdir vs legacy | identical mobilities at both chemical potentials (`0.7448 m^2/Vs`) |
+| `tau.epic.x` synthetic anisotropic qdir | finite result (`0.7936 m^2/Vs` vs legacy scalar `0.7448`) without crashes; 441 qdir directions |
+| `scripts/validate_frohlich_qdir.py` | independent parser/weighted-average check passes for isotropic and anisotropic tables |
+
+The qdir path uses nearest-direction lookup for `epic.x` subtraction; the
+angles are resolved at the requested `nmesh` resolution.  Mode ordering is
+still the branch order shared with the legacy `.froh` record; explicit
+tests should be repeated when a material has crossing/degenerate polar
+branches.

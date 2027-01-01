@@ -169,8 +169,10 @@ For polar materials only, run `frohlich.x` with a small input namelist:
 $QE_BIN/frohlich.x -in froh.in > froh.out 2> froh.err
 ```
 
-This creates `prefix.dyn1.froh`. Si/SiGe is nonpolar; omit this step and leave
-the `.froh` filename blank in `tau.epic.x` input.
+This creates `prefix.dyn1.froh` (legacy spherical average) and
+`prefix.dyn1.froh.qdir` (directional mode frequencies and
+`|q|^2|g^L|^2` on the `nmesh` Simpson grid).  Si/SiGe is nonpolar; omit this
+step and leave the `.froh` filename blank in `tau.epic.x` input.
 
 ### Step 3 - SCF with empty bands
 
@@ -343,6 +345,11 @@ $QE_BIN/epic.x < epic.in > epic.out 2> epic.err
 The `dE_v`/`dE_c` signs must be negative for valence and positive for
 conduction, and their magnitudes must equal the BoltzTraP energy step
 `0.0002*rytoev` in eV. Band-index fields refer to the bands in `prefix.epa.k`.
+For polar materials, append the `.froh.qdir` filename as an optional 9th
+line to `epic.in`; `epic.x` then removes the q-direction-resolved long-range
+term and writes `prefix.epic.qdir` (with `epic.invq2` zeroed).  Use the same
+`.froh` file in `tau.epic.x` line 8; the presence of both files selects the
+qdir rate automatically.
 
 ### Step 9 - Run `tau.epic.x`
 
@@ -371,7 +378,9 @@ Several things in this input changed or are easy to overlook:
 - Line 6 is `crta`, `eph`, `tf-eph`, or `imp`. Append `-alloy`
   (`eph-alloy`, `tf-eph-alloy`, `imp-alloy`) to add elastic
   Murphy-Armando/Fahy alloy scattering. CRTA cannot be combined with alloy.
-- Line 8 is the `.froh` filename for polar materials or a blank line.
+- Line 8 is the `.froh` filename for polar materials or a blank line. If the
+  corresponding `prefix.dyn1.froh.qdir` and `prefix.epic.qdir` exist, the
+  direction-resolved Fröhlich path is used and `epic.invq2` is ignored.
 - Line 9 (`n_imp eps_r`) is required for `tf-eph` and `imp`; use
   `n_imp=0` for charge-neutral impurity density. When a `.froh` file is
   supplied, `eps_r=0` may be used as a placeholder and the dielectric
@@ -409,7 +418,8 @@ Several things in this input changed or are easy to overlook:
 - The transport window ends at the last tabulated `epic.x` energy
   (`nev-1`/`nec-1` steps from the band edge); choose `N_v`, `N_c` in
   `epic.in` so the window covers several k_BT plus the Fermi-level range.
-- A `.froh` file requires `prefix.epic.invq2` (written by `epic.x`), which
+- Legacy `.froh` (without qdir) requires `prefix.epic.invq2` (written by
+  `epic.x`), which
   removes the long-range LO part from g2 before the analytic Frohlich term is
   added; `tau.epic.x` stops if it is missing.
 

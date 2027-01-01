@@ -22,6 +22,10 @@
 !      'tetrahedron' (linear tetrahedron integration on the uniform k mesh).
 !      The phonon-frequency integration over q keeps the Gaussian width from
 !      line 6; in tetrahedron mode the electron Gaussian width is unused.
+!   9. optional Frohlich qdir table (prefix.dyn1.froh.qdir).  When present,
+!      the long-range subtraction uses the direction-dependent vertex and
+!      writes prefix.epic.qdir; otherwise the legacy spherical invq2 path is
+!      used.  The line may be omitted or blank.
 !
 ! External eigenvalue file format (used for mixed-functional workflows such
 ! as PBE DFPT + r2SCAN bands):
@@ -397,11 +401,11 @@ program epic
       gtmp2, sigma2, sigmap2, alat, volume, tpiba, invq2, el_ph_lr, tmp, dEmax,&
       sigmap_sqrttpi_m1, vtmp1
   integer :: nwin_old, nmodes_old, kkmin, kkmax
-  logical :: overhw, use_ext_eig
+  logical :: overhw, use_ext_eig, use_qdir
   integer :: ios, nk_ext, nbnd_ext, ik_ext
   integer :: ext_nbucket
   integer, allocatable :: ext_head(:), ext_next(:)
-  character(len=256) :: fni, prefix, job, fmt, eigfile
+  character(len=256) :: fni, prefix, job, fmt, eigfile, qdirfile, dummyc
   character(len=32) :: s1, s2, s3, s4, s5
   character(len=64) :: env_buf
   real(dp) :: dx
@@ -417,9 +421,13 @@ program epic
   integer :: nrec_file, qrec_base
   real(dp) :: eb_g, half_g
   integer :: jlo_g, jhi_g
+  integer :: nqdir, nmodes_qdir, iqdir, idir_q
+  real(dp) :: qdir_qx, qdir_qy, qdir_qz, qdir_ww, qdir_tt, qdir_pp, qdir_fr, qdir_cc
+  real(dp) :: qhat_q(3), normq, qdot, best_qdot
   integer :: gpu_status
 
   real(dp), allocatable :: gavg(:,:,:,:)
+  real(dp), allocatable :: qdir_qhat(:,:), qdir_c2(:,:), qdir_w(:), lr_q_weight(:)
   real(dp), allocatable :: gavg_lr(:,:,:,:)
   real(dp), allocatable :: F(:,:)
   real(dp), allocatable :: degrid(:,:,:)
@@ -513,6 +521,9 @@ program epic
     read(5, '(a)', iostat=ios) eigfile
     read(5, '(a)', iostat=ios) integ_method
     if (ios /= 0) integ_method = 'gaussian'
+    qdirfile = ' '
+    read(5, '(a)', iostat=ios) qdirfile
+    if (ios /= 0) qdirfile = ' '
   end if
 #ifdef __MPI
   if (mpi_size > 1) then
@@ -533,6 +544,8 @@ program epic
     call MPI_BCAST(gtmp2, 1, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, mpi_ierr)
     call MPI_BCAST(eigfile, len(eigfile), MPI_CHARACTER, 0, MPI_COMM_WORLD, mpi_ierr)
     call MPI_BCAST(integ_method, len(integ_method), MPI_CHARACTER, 0, &
+        MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(qdirfile, len(qdirfile), MPI_CHARACTER, 0, &
         MPI_COMM_WORLD, mpi_ierr)
   end if
 #endif
@@ -637,6 +650,38 @@ program epic
     write(6, '("    nqs = ", a, " nbnd = ", a, " nspin = ", a, &
         " nmodes = ", a)') trim(adjustl(s1)), trim(adjustl(s2)), &
         trim(adjustl(s3)), trim(adjustl(s4))
+  end if
+  use_qdir = .false.
+  allocate(lr_q_weight(nmodes))
+  lr_q_weight = 1.0_dp
+  if (len_trim(qdirfile) > 0) then
+    open(104, file=trim(qdirfile), status='old', form='formatted', iostat=ios)
+    if (ios /= 0) then
+      write(0, '("cannot open qdir Frohlich table: ", a)') trim(qdirfile)
+      stop 1
+    end if
+    read(104, '(a)') dummyc
+    read(104, *, iostat=ios) nqdir, nmodes_qdir
+    if (ios /= 0 .or. nqdir < 1 .or. nmodes_qdir /= nmodes) then
+      write(0, '("invalid qdir Frohlich table header: nmodes = ", i0)') nmodes_qdir
+      stop 1
+    end if
+    allocate(qdir_qhat(3, nqdir), qdir_c2(nmodes, nqdir), qdir_w(nqdir))
+    do iqdir = 1, nqdir
+      read(104, *) qdir_qx, qdir_qy, qdir_qz, qdir_ww, qdir_tt, qdir_pp
+      qdir_qhat(:, iqdir) = (/ qdir_qx, qdir_qy, qdir_qz /)
+      qdir_w(iqdir) = qdir_ww
+      do nu = 1, nmodes
+        read(104, *) qdir_fr, qdir_cc
+        qdir_c2(nu, iqdir) = qdir_cc
+      end do
+    end do
+    close(104)
+    use_qdir = .true.
+    if (mpi_rank == 0) then
+      write(6, '("    qdir Frohlich table: ", a, ", nqdir = ", i0)') &
+          trim(qdirfile), nqdir
+    end if
   end if
   if (use_ext_eig) then
     call read_external_eig(trim(eigfile), xk_ext, et_ext, nk_ext, nbnd_ext)
@@ -743,6 +788,24 @@ program epic
     xq(:) = x_q(:, iq)
     invq2 = tpiba*tpiba*(xq(1)*xq(1)+xq(2)*xq(2)+xq(3)*xq(3))
     if (invq2 > eps8) invq2 = bohr_radius_angs*bohr_radius_angs / invq2
+    if (use_qdir) then
+      lr_q_weight = 1.0_dp
+      normq = sqrt(dot_product(xq, xq))
+      if (normq > 1.0d-8) then
+        qhat_q = xq / normq
+        best_qdot = -1.0_dp
+        idir_q = 1
+        do iqdir = 1, nqdir
+          if (qdir_w(iqdir) <= 0.0_dp) cycle
+          qdot = abs(dot_product(qhat_q, qdir_qhat(:, iqdir)))
+          if (qdot > best_qdot) then
+            best_qdot = qdot
+            idir_q = iqdir
+          end if
+        end do
+        lr_q_weight(:) = qdir_c2(:, idir_q)
+      end if
+    end if
     qrec_base = 17 + 32*(iq - 1)
     read(uni, pos = rec_pos(qrec_base) + 4_8) nsymq, irotmq, ii, ii, nkstot, nksqtot
     ! Distribute the q blocks over MPI ranks using deterministic online
@@ -1075,6 +1138,20 @@ program epic
         enddo
       enddo
     enddo
+    ! In qdir mode gavg_lr already carries the direction-dependent long-range
+    ! vertex c2(qhat); remove it from g2 so tau.epic only adds the analytic
+    ! direction-resolved Frohlich rate.
+    if (use_qdir) then
+      do ii = 1, nwin
+        do jj = 1, nemax
+          do kk = 1, 2*ndemax-1
+            do nu = 1, nmodes
+              gavg(nu, kk, jj, ii) = gavg(nu, kk, jj, ii) - gavg_lr(nu, kk, jj, ii)
+            enddo
+          enddo
+        enddo
+      enddo
+    endif
   endif
 
   prof_tmp0 = wall_time()
@@ -1116,12 +1193,23 @@ program epic
     do ii = 1, nwin
       do jj = 1, ne(ii)
         do kk = 1, 2*ndemax -1
-          write(uno2, fmt) ii, jj, kk, (gavg_lr(nu, kk, jj, ii), &
-              nu = 1, nmodes)
+          if (use_qdir) then
+            write(uno2, fmt) ii, jj, kk, (0.0_dp, nu = 1, nmodes)
+          else
+            write(uno2, fmt) ii, jj, kk, (gavg_lr(nu, kk, jj, ii), &
+                nu = 1, nmodes)
+          end if
         enddo
       enddo
     enddo
     close(uno2, status = 'keep')
+    if (use_qdir) then
+      open(uno2, file = trim(prefix)//'.epic.qdir', form = 'formatted', status = 'replace')
+      write(uno2, '(a)') 'qdir_subtracted 1'
+      write(uno2, '(a)') trim(qdirfile)
+      write(uno2, '(i8)') nqdir
+      close(uno2, status = 'keep')
+    end if
   endif
   close(uno, status = 'keep')
   endif ! mpi_rank == 0
@@ -1496,7 +1584,7 @@ contains
               end if
               gavg_lr(ll, kk, jj_glob, ii_win) = &
                   gavg_lr(ll, kk, jj_glob, ii_win) + &
-                  el_ph_lr_l * invq2 * gauss_ep(ll, kk, 1, 1, 1) * invw(ll)
+                  el_ph_lr_l * invq2 * gauss_ep(ll, kk, 1, 1, 1) * invw(ll) * lr_q_weight(ll)
             end if
           end do
         end do
@@ -1913,7 +2001,7 @@ contains
             gavg(ll, kk_local, jj, ii_win) = gavg(ll, kk_local, jj, ii_win) + &
                 gbuf * factor * gauss_ep(ll, kk_local, 1, 1, 1)
             gavg_lr(ll, kk_local, jj, ii_win) = gavg_lr(ll, kk_local, jj, ii_win) + &
-                lr_q(jj, kk_local) * invq2 * gauss_ep(ll, kk_local, 1, 1, 1) * invw(ll)
+                lr_q(jj, kk_local) * invq2 * gauss_ep(ll, kk_local, 1, 1, 1) * invw(ll) * lr_q_weight(ll)
           end if
         end do
       end do

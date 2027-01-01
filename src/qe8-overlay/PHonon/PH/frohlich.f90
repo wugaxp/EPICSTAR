@@ -14,7 +14,9 @@
 ! rule and non-analytical correction, diagonalizes the dynamical matrix, and
 ! angularly averages the long-range Frohlich vertex over q directions with
 ! Simpson integration.  It writes prefix.dyn1.froh (or fildyn.froh), which
-! tau.epic.x reads when a Frohlich correction is requested.
+! tau.epic.x reads when a Frohlich correction is requested, and
+! prefix.dyn1.froh.qdir, the companion q-direction-resolved table used by
+! the optional qdir path in epic.x/tau.epic.x.
 !
 ! Output .froh records: mode index, frequency (cm^-1), |q|^2|g^L|^2
 ! (eV^2 Ang^-2), and a THz linewidth/rate; the final lines contain the
@@ -136,9 +138,11 @@ program frohlich
   ! number of uniform sampling over theta and phi
   integer :: nmesh
   ! direction vector of q, angle theta and phi in spherical coordinates
-  real(DP) :: qhat(3), theta, phi, dx, dy
+  real(DP) :: qhat(3), theta, phi, dx, dy, si, sj
   ! uniform sampling over theta and phi for simpson integration
   real(DP), allocatable :: q2gl2_theta_phi(:,:,:), w_theta_phi(:,:,:)
+  ! raw (unweighted) directional vertices/frequencies for .froh.qdir
+  real(DP), allocatable :: q2gl2_dir(:,:,:), w_dir(:,:), tmp_dir(:,:)
   ! spherical averaged |q|^2|g^l|^2
   real(DP), allocatable :: q2gl2(:), wavg(:)
   ! uniform sampling over theta and phi for simpson integration
@@ -255,6 +259,8 @@ program frohlich
      IF (gamma_ .and. lfroh .and. gamma) THEN
         ALLOCATE (q2gl2_theta_phi(3*nat,nmesh,nmesh) )
         ALLOCATE (w_theta_phi(3*nat,nmesh,nmesh) )
+        ALLOCATE (q2gl2_dir(3*nat,nmesh,nmesh) )
+        ALLOCATE (w_dir(nmesh,nmesh), tmp_dir(nmesh,nmesh) )
         ALLOCATE (inveps_r_theta_phi(1,nmesh,nmesh) )
         ALLOCATE (q2gl2(3*nat) )
         ALLOCATE (wavg(3*nat) )
@@ -348,6 +354,7 @@ program frohlich
               phi = dy * dble(i-1)
               CALL polar_mode_vertex_samp(nat,inveps_s(:,:,j,i), &
                    z_s(:,:,j,i),zstar,w2_s(:,j,i),omega,q2gl2_theta_phi(:,j,i))
+              q2gl2_dir(:,j,i) = q2gl2_theta_phi(:,j,i)
               DO na = 1,3*nat
                  IF (w2_s(na,j,i) > eps8) THEN
                     w_theta_phi(na,j,i)     = sqrt(w2_s(na,j,i)) * sin(phi)
@@ -355,12 +362,13 @@ program frohlich
                  ELSE
                     w_theta_phi(na,j,i)     = -sqrt(abs(w2_s(na,j,i))) * sin(phi)
                     q2gl2_theta_phi(na,j,i) = 0.d0
+                    q2gl2_dir(na,j,i)       = 0.d0
                  END IF
               END DO
            END DO
         END DO
         !$omp end parallel do
-        DEALLOCATE ( z_s, w2_s, inveps_s )
+        DEALLOCATE ( z_s, inveps_s )
         call simp2(3*nat, nmesh, nmesh, q2gl2_theta_phi, dx, dy, q2gl2)
         call simp2(3*nat, nmesh, nmesh, w_theta_phi,     dx, dy, wavg)
         call simp2(1    , nmesh, nmesh, inveps_r_theta_phi, dx, dy, inveps_r)
@@ -368,7 +376,8 @@ program frohlich
         wavg  = wavg  / fpi
         inveps_r  = inveps_r / fpi
         !
-        ! sort according to wavg
+        ! sort according to wavg; keep direction-resolved arrays in the same
+        ! mode order so the .froh and .froh.qdir records are interchangeable.
         DO na = 1, 3*nat
            location(1)        = minloc(wavg(na:3*nat),dim=1) + na - 1
            buffer             = wavg(na)
@@ -377,6 +386,14 @@ program frohlich
            buffer             = q2gl2(na)
            q2gl2(na)          = q2gl2(location(1))
            q2gl2(location(1)) = buffer
+           if (location(1) /= na) then
+              tmp_dir = q2gl2_dir(na,:,:)
+              q2gl2_dir(na,:,:) = q2gl2_dir(location(1),:,:)
+              q2gl2_dir(location(1),:,:) = tmp_dir
+              tmp_dir = w2_s(na,:,:)
+              w2_s(na,:,:) = w2_s(location(1),:,:)
+              w2_s(location(1),:,:) = tmp_dir
+           end if
         END DO
         !
         WRITE(6,*)
@@ -405,6 +422,47 @@ program frohlich
         WRITE(20,'(a)') 'eps_r'
         WRITE(20,'(f14.6)') 1.d0/inveps_r(1)
         CLOSE(unit=20)
+        !
+        ! Optional q-direction-resolved table used by epic.x/tau.epic.x.
+        ! It contains the same directional modes as the spherical average,
+        ! together with Simpson solid-angle weights (normalized to 1).
+        ! The old .froh file remains the spherical-average fallback.
+        OPEN (unit=21,file=TRIM(fildyn)//'.froh.qdir',status='unknown',form='formatted')
+        WRITE(21,'(a)') '# EPIC STAR frohlich qdir v1'
+        WRITE(21,'(2i8)') nmesh*nmesh, 3*nat
+        DO i = 1, nmesh
+           phi = dy * dble(i-1)
+           DO j = 1, nmesh
+              theta = dx * dble(j-1)
+              qhat(1) = cos(theta) * sin(phi)
+              qhat(2) = sin(theta) * sin(phi)
+              qhat(3) =              cos(phi)
+              si = 2.d0
+              if (i == 1 .or. i == nmesh) then
+                 si = 1.d0
+              else if (mod(i-1,2) == 1) then
+                 si = 4.d0
+              end if
+              sj = 2.d0
+              if (j == 1 .or. j == nmesh) then
+                 sj = 1.d0
+              else if (mod(j-1,2) == 1) then
+                 sj = 4.d0
+              end if
+              w_dir(j,i) = (si*dy/3.d0)*(sj*dx/3.d0) * sin(phi) / fpi
+              WRITE(21,'(3f18.8,3f18.8)') qhat(1),qhat(2),qhat(3),w_dir(j,i),theta,phi
+              DO na = 1, 3*nat
+                 IF (w2_s(na,j,i) > eps8) THEN
+                    WRITE(21,'(2f18.8)') sqrt(w2_s(na,j,i))*RY_TO_CMM1, &
+                         q2gl2_dir(na,j,i)*RYTOEV**2/BOHR_RADIUS_ANGS**2
+                 ELSE
+                    WRITE(21,'(2f18.8)') 0.d0, 0.d0
+                 END IF
+              END DO
+           END DO
+        END DO
+        CLOSE(unit=21)
+        DEALLOCATE (w2_s)
      ELSE
         IF (gamma_ .and. .not.loto_2d) THEN
            ALLOCATE (itau(nat))

@@ -148,6 +148,11 @@ the condensed sequence is:
    production default; see its Supplementary Note 4).  Compare both
    methods during convergence tests; the tetrahedron branch is
    OpenMP-parallel over tetrahedra with thread-local buffers.
+   An optional **9th line** of `epic.in` may name the
+   `prefix.dyn1.froh.qdir` file produced by `frohlich.x`; when present,
+   `epic.x` performs the direction-resolved long-range subtraction and
+   writes `prefix.epic.qdir`.  Without line 9 the legacy spherical
+   `epic.invq2` path is unchanged.
 8. **`tau.epic.x`:** use the normal input. Line 2 is the spin degeneracy
    (`2` scalar; `1` LSDA or noncollinear/SOC). Line 5 is `nmu [n_carrier]`
    where the optional carrier density is signed (positive n-type, negative
@@ -164,7 +169,9 @@ the condensed sequence is:
    figure-consistent conventional-cell `a0^3 = 4*volume` prefactor (8x the
    literal PRB 75 printed `a0^3/8`) that reproduces PRB 75 Figs. 1-2 and
    experiment; electron rates keep `a0^3/8`.
-   Line 8 is the optional `.froh` filename. Line 9 provides `n_imp eps_r`
+   Line 8 is the optional `.froh` filename. If the matching
+   `prefix.dyn1.froh.qdir` and `prefix.epic.qdir` files exist, the
+   direction-resolved Fröhlich rate is selected automatically. Line 9 provides `n_imp eps_r`
    for `tf-eph` and `imp`; when a `.froh` file supplies `eps_r`, a
    `0.0 0.0` placeholder is accepted. The energy step in `epic.in` must
    equal the BoltzTraP step `0.0002*rytoev` in eV (negative valence,
