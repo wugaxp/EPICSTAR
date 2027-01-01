@@ -1,0 +1,133 @@
+{
+  "schema": "EPICSTAR_VALIDATION_METRICS_V1",
+  "residuals": [
+    {
+      "check": "constant-tau Drude",
+      "max_relative_error": 0.0003640189700754329
+    },
+    {
+      "check": "Fr\u00f6hlich POP quadrature",
+      "max_relative_error": 3.0413889523672764e-06
+    },
+    {
+      "check": "Brooks-Herring IMP quadrature",
+      "max_relative_error": 0.000272602184029461
+    },
+    {
+      "check": "piezoelectric PIE quadrature",
+      "max_relative_error": 5.496442264863948e-06
+    },
+    {
+      "check": "iterative BTE dense solve",
+      "max_relative_error": 1.959e-12
+    }
+  ],
+  "iterative_bte_stdout": [
+    "two-state: RTA/MRTA/iter = 1.546277e+03 7.731384e+02 7.731384e+02",
+    "sphere a=0.0: RTA/MRTA/iter ratio = 0.99805",
+    "sphere a=0.5: RTA/MRTA/iter ratio = 1.19649",
+    "random dense reference: max rel. diff = 1.959e-12",
+    "validation_iterative_bte: all checks passed"
+  ],
+  "probe": {
+    "executables": {
+      "epic.x": "/home/wug/QE-dm/bin/epic.x",
+      "tau.epic.x": "/home/wug/QE-dm/bin/tau.epic.x",
+      "frohlich.x": "/home/wug/QE-dm/bin/frohlich.x",
+      "pw.x": "/home/wug/QE-dm/bin/pw.x",
+      "ph.x": "/home/wug/QE-dm/bin/ph.x",
+      "epw.x": "/home/wug/QE-dm/bin/epw.x",
+      "perturbo": null,
+      "phoebe": null,
+      "amset": null
+    },
+    "python_modules": {
+      "amset": false,
+      "phoebe": false,
+      "perturbo": false,
+      "numpy": true
+    }
+  },
+  "coverage": {
+    "rows": [
+      "DFPT EPA + Gaussian",
+      "Direct Onsager spectra",
+      "Tetrahedron (linear)",
+      "Tetrahedron (optimized)",
+      "q-dir LO-TO / Fr\u00f6hlich",
+      "SOC / spinor path",
+      "Alloy tables / constant U",
+      "IMP + neutral + PIE",
+      "Iterative BTE / MRTA companion",
+      "Analytical high-throughput",
+      "GPU / MPI / I/O hardening"
+    ],
+    "columns": [
+      "Implemented",
+      "Local validation",
+      "External cross-code"
+    ],
+    "status": [
+      [
+        "Yes",
+        "Yes",
+        "Pending"
+      ],
+      [
+        "Yes",
+        "Yes",
+        "BoltzTraP compare"
+      ],
+      [
+        "Yes",
+        "Yes",
+        "Pending"
+      ],
+      [
+        "Yes",
+        "Yes",
+        "k-mesh check pending"
+      ],
+      [
+        "Yes",
+        "Yes",
+        "Polar material pending"
+      ],
+      [
+        "Yes",
+        "Yes",
+        "meta-GGA/SOC pending"
+      ],
+      [
+        "Yes",
+        "Yes",
+        "Other alloys pending"
+      ],
+      [
+        "Yes",
+        "Yes",
+        "AMSET/Phoebe pending"
+      ],
+      [
+        "Yes",
+        "Yes",
+        "k-resolved kernel pending"
+      ],
+      [
+        "Yes",
+        "Yes",
+        "External codes missing"
+      ],
+      [
+        "Partial",
+        "Yes",
+        "L40S / MPI-IO pending"
+      ]
+    ]
+  },
+  "figures": [
+    "docs/figures/validation_residuals.png",
+    "docs/figures/validation_coverage.png",
+    "docs/figures/external_tool_probe.png"
+  ]
+}

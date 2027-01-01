@@ -935,6 +935,28 @@ parameterization:
   GaAs/SiGe production remains on DFPT EPA; AMSET/Phoebe/Perturbo unavailable
   locally for numerical cross-code comparison.
 
+
+### 1.14 Consolidated validation, figures, and roadmap
+
+- Added [`docs/VALIDATION_AND_ROADMAP.md`](VALIDATION_AND_ROADMAP.md) with
+  the local validation matrix, software positioning table (EPIC STAR/EPW/
+  Perturbo/Phoebe/AMSET, with explicit documentation caveats), figures, and
+  prioritized remaining improvements.
+- Added `scripts/make_validation_figures.py`; it regenerates
+  `docs/validation_metrics.json` and three figures:
+  `validation_residuals.png`, `validation_coverage.png`, and
+  `external_tool_probe.png`.
+- Current local evidence (no remote jobs): suite 4 pass / 0 fail / 6 explicit
+  data-validator skips; SOC local endpoint check passed with zero failures
+  and Kramers splitting 0.0 eV; local EPIC-STAR mobility/sigma consistency
+  manifest passed; analytical residuals are 3.64e-4 (constant-tau),
+  3.04e-6 (POP), 2.73e-4 (IMP), 5.50e-6 (PIE), and 1.96e-12 (iterative BTE
+  dense solve).
+- Boundary: external numerical EPW/Perturbo/Phoebe/AMSET comparisons remain
+  pending because Perturbo/Phoebe/AMSET are not installed locally and no
+  complete matched EPW benchmark was run; the document marks them as pending
+  rather than claiming agreement.
+
 ### 3.5 2027-01 MPI/I/O hardening (P1 #7 partial)
 
 - **`epic.x` record-index broadcast.** With MPI enabled, rank 0 now scans the

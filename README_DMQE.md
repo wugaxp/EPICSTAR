@@ -481,3 +481,10 @@ reported as skipped rather than failing.  On the local machine the probe finds
 `epic.x`, `tau.epic.x`, `frohlich.x`, `pw.x`, `ph.x`, and `epw.x` under
 `/home/wug/QE-dm/bin`, while `amset`, `phoebe`, and `perturbo` are not
 installed.  See `docs/WORKFLOW.md` section 12.
+
+### Consolidated validation and roadmap
+
+Local validation evidence, generated figures, qualitative cross-code
+comparison, and the prioritized remaining improvement list are in
+[`docs/VALIDATION_AND_ROADMAP.md`](VALIDATION_AND_ROADMAP.md).  Rebuild the
+figures and metrics with `python scripts/make_validation_figures.py --tool-dir /path/to/QE/bin`.

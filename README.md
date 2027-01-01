@@ -22,6 +22,11 @@ guide, input/output reference, convergence advice, and troubleshooting, see
 [`docs/WORKFLOW.md`](docs/WORKFLOW.md). The audit findings, corrected
 numerical conventions, validation evidence, and remaining performance
 bottlenecks are in [`docs/AUDIT.md`](docs/AUDIT.md).
+The consolidated local validation evidence, software positioning table,
+generated figures, and remaining improvement roadmap are in
+[`docs/VALIDATION_AND_ROADMAP.md`](docs/VALIDATION_AND_ROADMAP.md).
+
+![EPIC STAR local validation residuals](docs/figures/validation_residuals.png)
 
 ## Installation
 

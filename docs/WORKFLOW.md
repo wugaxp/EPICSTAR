@@ -1124,3 +1124,18 @@ available outputs/values is supplied.  The cross-code self-test checks
 pass/fail/skip handling, JSON parsing, `mobility.dat` and `sigma.dat`
 conversion, and tolerance arithmetic.  Data-dependent validators remain
 available for direct use on completed calculations.
+
+## 13. Consolidated validation evidence and roadmap
+
+See [`VALIDATION_AND_ROADMAP.md`](VALIDATION_AND_ROADMAP.md) for the current
+local validation summary, generated figures, qualitative cross-code
+positioning table, and prioritized remaining items.  The machine-readable
+metrics are in [`validation_metrics.json`](validation_metrics.json); rebuild
+the figures with
+
+```bash
+python scripts/make_validation_figures.py --tool-dir /path/to/QE/bin
+```
+
+The six data-dependent validators remain directly runnable with completed
+run directories; they are not silently treated as passed in a clean checkout.
