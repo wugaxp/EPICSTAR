@@ -188,28 +188,38 @@ mode-resolved in-plane/out-of-plane Q2D strengths; the companion
 `prefix.dyn1.froh` has zero 3D coupling.  The legacy route passes
 `.froh.q2d` as the optional **10th line** of `epic.in` (q→0 completion only).
 
-For the full q-grid path, extract the wavefunction M/S -> `|g(k,q)|^2`
-table and pass it as the optional **11th line** of `epic.in`:
+For the full q-grid path, use the direct Fortran route: `epic.x` reads the
+QE save wavefunctions and `dyn.xml` itself through `q2d_wfc_mod.f90`,
+performs the FFT and M/S overlaps, builds the Q2D vertex and passes the
+periodic q-grid table to `q2d_keldysh_mod.f90`.  Write a small config file
+and pass it as the optional **12th line** of `epic.in` (line 11 blank):
 
-```bash
-python scripts/q2d_dipolar.py --export-ms prefix.q2d.ms \
-       --save prefix.save --dyn prefix.dyn1.xml \
-       --q-mesh 6 6 --bands 13 14 --gmax 0
-# epic.in: line 10 blank, line 11 = prefix.q2d.ms
+```text
+# prefix.q2d.in
+save_dir = /path/to/prefix.save
+dyn_file = /path/to/prefix.dyn1.xml
+q_mesh = 12 12
+bands = 14 14          # 1-based QE band indices
+gmax = 0
+temperature = 300.0
+sigma_eV = 0.01
+```
+
+```text
+epic.in line 10: <blank or legacy .froh.q2d>
+epic.in line 11: <blank or legacy prefix.q2d.ms>
+epic.in line 12: prefix.q2d.in
 $QE_BIN/epic.x < epic.in > epic.out
 $QE_BIN/tau.epic.x < tau.in > tau.out
 ```
 
-`epic.x` calls the Fortran `q2d_keldysh_mod.f90` q-grid Keldysh kernel and
-writes `prefix.epic.q2d`; `tau.epic.x` detects and adds it to `invtau`.
-Line 11 disables the old line-10 q→0 term, preventing double counting.
-The wavefunction overlaps `M`/`S` and Q2D vertex are extracted from QE
-`prefix.save` wavefunctions and phonon XML by `q2d_dipolar.py`; the
-Fortran module consumes the exported `|g(k,q)|^2` table.  No Wannier
-projection is used.  The earlier `--update-q2d`, `--template-q2d`,
-`--probe-save` and `--self-test` options remain available; the exact
-parabolic and periodic-grid reference functions are retained for
-validation.
+`epic.x` writes `prefix.epic.q2d` and deletes its temporary M/S table;
+`tau.epic.x` detects and adds the energy-resolved rate to `invtau`.
+Direct line 12 supersedes line 10/11 to prevent double counting.  The
+Python `scripts/q2d_dipolar.py --export-ms` sidecar remains for
+cross-validation and legacy line-11 tables (it reproduces the direct
+Fortran M/S table).  No Wannier projection is used.  Validated on the local
+MoS2 save; see `docs/Q2D_MOS2_COMPARISON.md`.
 
 ```bash
 python scripts/validate_q2d_fortran.py   # independent Fortran Keldysh regression

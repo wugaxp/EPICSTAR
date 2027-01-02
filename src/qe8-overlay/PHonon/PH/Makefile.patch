@@ -24,8 +24,8 @@
 +epic_gpu_sparse.o : epic_gpu_sparse.cu
 +	$(NVCC) -O3 -c --gpu-architecture=sm_$(CUDA_ARCH) epic_gpu_sparse.cu -o $@
 +
-+epic.x : epic.o q2d_keldysh_mod.o $(EPIC_GPU_OBJS) libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
-+	$(LD) $(LDFLAGS) -o $@ epic.o q2d_keldysh_mod.o $(EPIC_GPU_OBJS) libph.a \
++epic.x : epic.o q2d_keldysh_mod.o q2d_wfc_mod.o $(EPIC_GPU_OBJS) libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
++	$(LD) $(LDFLAGS) -o $@ epic.o q2d_keldysh_mod.o q2d_wfc_mod.o $(EPIC_GPU_OBJS) libph.a \
 +                 $(LRMODS) $(PWOBJS) $(QEMODS) $(QELIBS) $(EPIC_GPU_LIBS)
 +	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
 +
@@ -33,8 +33,11 @@
 +	$(LD) $(LDFLAGS) -o $@ tau.epic.o q2d_keldysh_mod.o
 +	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
 +
-+epic.o : q2d_keldysh_mod.o
++epic.o : q2d_keldysh_mod.o q2d_wfc_mod.o
 +tau.epic.o : q2d_keldysh_mod.o
++
++q2d_wfc_mod.o : q2d_wfc_mod.f90
++	$(F90) $(F90FLAGS) -c q2d_wfc_mod.f90 -o q2d_wfc_mod.o
 +
 +frohlich.x : frohlich.o libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
 +	$(LD) $(LDFLAGS) -o $@ frohlich.o libph.a \

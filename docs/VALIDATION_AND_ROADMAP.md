@@ -310,21 +310,17 @@ and the existing band-overlap (`M≈δ`) approximation.  It includes the
 in-plane \(\alpha^{2D}\) screening only at q=0 (the denominator is 1) and
 uses the table `s2` column for the out-of-plane term.
 
-A separate no-Wannier Python sidecar, `scripts/q2d_dipolar.py`, now provides
-the wavefunction-resolved part of stage 2: it reads QE `save` wavefunctions
-and `dyn.xml`, evaluates atom-resolved \(M_{\kappa mn}\) and
-\(S_{\kappa mn}\), sums the Q2D vertex over in-plane \(G_\parallel\), and
-can update the per-mode `S^2` values in `.froh.q2d` (which `epic.x` consumes).
-It also implements the exact parabolic 2D Keldysh integral and a generic
-periodic-band q-grid scattering integral (`keldysh_rate_2d_grid`), and
-`--export-ms` writes the wavefunction M/S -> `|g(k,q)|^2` table.  The
-Fortran module `q2d_keldysh_mod.f90` performs the periodic-k/q Keldysh sum
-from that table: `epic.x` optionally reads it as input line 11 and writes
-`prefix.epic.q2d`, while `tau.epic.x` detects and adds that energy-resolved
-rate to `invtau`.  The M/S wavefunction/FFT extraction itself remains in
-`q2d_dipolar.py` (Fortran consumes the exported table); the full
-MoS2/graphane transport comparison remains limited by the available DFPT
-q-grid and SOC/phonon data, as documented in `docs/Q2D_MOS2_COMPARISON.md`.
+The direct Fortran wavefunction path is now implemented in
+`q2d_wfc_mod.f90`: it reads QE `prefix.save` wavefunctions and `dyn.xml`,
+performs the FFT and atom-resolved \(M_{\kappa mn}\)/\(S_{\kappa mn}\)
+overlaps, sums the Q2D vertex over in-plane \(G_\parallel\), and writes the
+periodic q-grid table.  `q2d_keldysh_mod.f90` performs the periodic-k/q
+Keldysh sum and writes `prefix.epic.q2d`, detected by `tau.epic.x`.
+`epic.in` line 12 names the direct config (`save_dir`, `dyn_file`, `q_mesh`,
+`bands`, `gmax`, `temperature`, `sigma_eV`); it supersedes legacy line
+10/11 paths.  The Python sidecar `scripts/q2d_dipolar.py` remains for
+independent validation and legacy `--export-ms` tables.  The local MoS2
+comparison and its q-grid values are in `docs/Q2D_MOS2_COMPARISON.md`.
 
 ### 5.5 Local validation of the Q2D path
 
@@ -333,6 +329,8 @@ q-grid and SOC/phonon data, as documented in `docs/Q2D_MOS2_COMPARISON.md`.
 | `scripts/validate_q2d.py --self-test` | PASS (format, geometry, symmetry, positive/negative rejection) |
 | `scripts/q2d_dipolar.py --self-test` and `scripts/validate_q2d.py --self-test` | PASS; wavefunction M/S and parabolic/grid 2D Keldysh checks |
 | `scripts/validate_q2d_fortran.py` | PASS; independent Fortran periodic-k/q Keldysh kernel matches Python to 1.27e-9 relative |
+| direct Fortran `q2d_wfc_mod` M/S (MoS2 q4) | PASS; matches independent Python `q2d_dipolar.py` to `6.3e-14` relative on all 144 k / 15 q / 9 modes |
+| `epic.x` direct Q2D line 12 (MoS2 q4/q6/q12) | exit 0; writes `mos2.epic.q2d`; temporary M/S table removed; `tau.epic.x` reads it |
 | `epic.x` with 11th-line Q2D M/S table (np=1 and np=2) | exit 0; writes `si.epic.q2d`; MPI path completes |
 | `tau.epic.x` with `si.epic.q2d` | exit 0; reads the q2d energy table and adds its rate to `invtau` |
 | `frohlich.x` on `GaAs.dyn1` with `lfroh_2d=.true., nmesh=11` | writes `.froh.q2d`; `area=13.337874 Ang^2`, `c=3.204294 Ang`, `alpha2D trace=6.549174 Ang`; `.froh` has zero 3D `c2` |
@@ -379,9 +377,9 @@ form is `keldysh_rate_2d_grid`.  The Fortran q2d Keldysh module is
 regression-tested against an independent Python evaluation by
 `scripts/validate_q2d_fortran.py` and is linked into both `epic.x` and
 `tau.epic.x`.  The local MoS2 q-grid mobility comparison is in
-`docs/Q2D_MOS2_COMPARISON.md`: at 12x12 k / 300 K the q2d-only mobility is
-`2.541E+04`, `2.23E+03`, and `674 cm^2/Vs` for 4x4, 6x6 and 12x12 q meshes,
-respectively; the last is within 1.6x of the `~410 cm^2/Vs` PRB 85, 115317
-value and within 3x of the `~221 cm^2/Vs` arXiv:2312.00577 value.  The
-q mesh is still not converged, and the Gamma-only DFPT/non-SOC PBE setup is
-a benchmark rather than a production prediction.
+`docs/Q2D_MOS2_COMPARISON.md`: direct Fortran M/S and Keldysh q4 reproduces
+the independent Python table to `6.3e-14` relative; with the local
+Gamma-EPA+Q2D setup the 12x12 q mobility is `~2.26e3 cm^2/Vs` (q2d-only is
+dipolar-only and much larger), compared with `~410 cm^2/Vs` (PRB 85,
+115317) and `~221 cm^2/Vs` (arXiv:2312.00577).  The Gamma-only
+DFPT/non-SOC PBE setup is a benchmark rather than a production prediction.

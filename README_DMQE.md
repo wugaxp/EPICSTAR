@@ -19,6 +19,7 @@ are documented in
 - `src/qe8-overlay/PHonon/PH/epic_gpu_sparse.cu`
 - `src/qe8-overlay/PHonon/PH/frohlich.f90`
 - `src/qe8-overlay/PHonon/PH/q2d_keldysh_mod.f90` (Fortran periodic-k/q Q2D Keldysh kernel; linked into epic.x and tau.epic.x)
+- `src/qe8-overlay/PHonon/PH/q2d_wfc_mod.f90` (Fortran QE wavefunction FFT + M/S Q2D table builder; linked into epic.x)
 - `src/qe8-overlay/PHonon/PH/tau.epic.f90`
 - `src/qe8-overlay/PHonon/PH/Makefile.patch`
 - `src/qe8-overlay/PHonon/PH/phq_readin.patch`
@@ -159,15 +160,16 @@ the condensed sequence is:
    (`prefix.dyn1.froh.q2d`) produced by `frohlich.x` in `lfroh_2d=.true.`
    mode.  `epic.x` adds the q→0 Q2D term to `g2`; `tau.epic.x` then skips
    the analytic 3D Fröhlich rate.
-   An optional **11th line** names a wavefunction M/S -> `|g(k,q)|^2`
-   table produced by `q2d_dipolar.py --export-ms`.  `epic.x` reads it,
-   calls the Fortran `q2d_keldysh_mod.f90` periodic-k/q Keldysh kernel and
-   writes `prefix.epic.q2d`; `tau.epic.x` adds that rate to `invtau`.
-   Supplying line 11 supersedes the legacy line-10 q→0 term.
-   Wavefunction atom/band-resolved `M`/`S` extraction from QE save files
-   remains in `scripts/q2d_dipolar.py` (no Wannier projection); the
-   Fortran module consumes the exported `|g|^2` table.  See
-   `docs/VALIDATION_AND_ROADMAP.md` §5 and `docs/Q2D_MOS2_COMPARISON.md`.
+   An optional **11th line** names a legacy wavefunction M/S -> `|g(k,q)|^2`
+   table produced by `q2d_dipolar.py --export-ms`.  An optional **12th line**
+   names a direct Q2D configuration file (`save_dir`, `dyn_file`, `q_mesh`,
+   `bands`, `gmax`, `temperature`, `sigma_eV`).  With line 12, Fortran
+   `q2d_wfc_mod.f90` reads QE save wavefunctions, performs the FFT/M/S
+   extraction and Q2D vertex sum, and `q2d_keldysh_mod.f90` performs the
+   periodic-k/q Keldysh sum, writing `prefix.epic.q2d`; `tau.epic.x` adds
+   that rate to `invtau`.  Direct line 12 takes precedence over lines 10/11
+   to avoid double counting.  See `docs/VALIDATION_AND_ROADMAP.md` §5 and
+   `docs/Q2D_MOS2_COMPARISON.md` for the local MoS2 validation.
 8. **`tau.epic.x`:** use the normal input. Line 2 is the spin degeneracy
    (`2` scalar; `1` LSDA or noncollinear/SOC). Line 5 is `nmu [n_carrier]`
    where the optional carrier density is signed (positive n-type, negative

@@ -227,16 +227,19 @@ Two Q2D routes are available:
 
 - **Legacy q→0 completion:** pass `.froh.q2d` as the optional **10th line**
   of `epic.in`; `epic.x` adds the q→0 term to `g2`.
-- **Full q-grid wavefunction/Keldysh path (new):**
-  `scripts/q2d_dipolar.py` reads QE `prefix.save` wavefunctions and the
-  QE phonon XML, computes atom-resolved `M`/`S`, sums the Q2D vertex over
-  in-plane `G_parallel`, and writes a wavefunction M/S -> `|g(k,q)|^2`
-  table (`--export-ms`).  Pass this table as the optional **11th line**
-  of `epic.in` (or as the next line after the blank 10th line).  Fortran
-  `q2d_keldysh_mod.f90` performs the periodic-k/q Keldysh sum and writes
+- **Full q-grid wavefunction/Keldysh path (Fortran production):**
+  pass a key=value direct config file as the optional **12th line** of
+  `epic.in` (line 11 may be blank).  `epic.x` links `q2d_wfc_mod.f90` and
+  `q2d_keldysh_mod.f90`; the former reads QE `prefix.save` wavefunctions,
+  performs the FFT, atom-resolved M/S overlaps and Q2D vertex G_parallel
+  sum, and the latter performs the periodic-k/q Keldysh sum, writing
   `prefix.epic.q2d`; `tau.epic.x` detects it automatically and adds the
-  energy-resolved rate to `invtau`.  Supplying line 11 disables the old
-  line-10 q→0 completion to avoid double counting.
+  energy-resolved rate to `invtau`.  Example config lines:
+  `save_dir = ...`, `dyn_file = ...`, `q_mesh = 12 12`, `bands = 14 14`,
+  `gmax = 0`, `temperature = 300`, `sigma_eV = 0.01`.
+  The Python `scripts/q2d_dipolar.py --export-ms` exporter remains for
+  cross-validation/legacy line-11 tables; direct line 12 suppresses the
+  old line-10 q→0 completion and line-11 table to avoid double counting.
 - `--update-q2d` remains available for the legacy q→0 table; the
   wavefunction sidecar also provides exact parabolic and periodic-grid
   reference functions for validation.  No Wannier projection is used.

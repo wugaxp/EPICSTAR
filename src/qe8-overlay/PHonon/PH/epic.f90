@@ -31,6 +31,13 @@
 !      contribution is added to g2 using the existing band-overlap weights;
 !      Gaussian mode only.  The .froh companion is expected to have zero 3D
 !      coupling (frohlich.x lfroh_2d=.true.).
+!  11. optional wavefunction M/S -> |g(k,q)|^2 table (legacy sidecar path).
+!  12. optional Fortran direct Q2D configuration file.  When nonblank, epic.x
+!      reads prefix.save wavefunctions and a QE dyn1.xml itself, performs the
+!      FFT/M/S overlap and Q2D vertex extraction in q2d_wfc_mod, writes a
+!      temporary M/S table and then evaluates the q-grid Keldysh rate into
+!      prefix.epic.q2d.  Lines 11 and 12 are mutually exclusive in practice
+!      (line 12 takes precedence; line 11 may be blank).
 !
 ! External eigenvalue file format (used for mixed-functional workflows such
 ! as PBE DFPT + r2SCAN bands):
@@ -377,6 +384,7 @@ program epic
   use epic_profile_mod, only : wall_time, prof_sym_time, prof_build_time, prof_contract_time
   use epic_stream_mod, only : index_unformatted_stream
   use q2d_keldysh_mod, only : q2d_compute_energy_rates
+  use q2d_wfc_mod, only : q2d_build_ms_table_direct
 #ifdef __CUDA
   use epic_gpu_bind_mod, only : epic_gpu_sparse_contract
 #endif
@@ -419,8 +427,8 @@ program epic
   integer :: ext_nbucket
   integer, allocatable :: ext_head(:), ext_next(:)
   character(len=256) :: fni, prefix, job, fmt, eigfile, qdirfile, q2dfile, dummyc
-  character(len=256) :: q2d_ms_file
-  logical :: use_q2d_full
+  character(len=256) :: q2d_ms_file, q2d_direct_file
+  logical :: use_q2d_full, use_q2d_direct
   integer :: q2d_ierr, q2d_nmodes_e, q2d_nE, q2d_ii, q2d_jj, q2d_nu, q2d_unit, q2d_nrows
   real(dp), allocatable :: q2d_egrid_w(:), q2d_rate_w(:,:)
   character(len=32) :: s1, s2, s3, s4, s5
@@ -559,6 +567,9 @@ program epic
     q2d_ms_file = ' '
     read(5, '(a)', iostat=ios) q2d_ms_file
     if (ios /= 0) q2d_ms_file = ' '
+    q2d_direct_file = ' '
+    read(5, '(a)', iostat=ios) q2d_direct_file
+    if (ios /= 0) q2d_direct_file = ' '
   end if
 #ifdef __MPI
   if (mpi_size > 1) then
@@ -585,6 +596,8 @@ program epic
     call MPI_BCAST(q2dfile, len(q2dfile), MPI_CHARACTER, 0, &
         MPI_COMM_WORLD, mpi_ierr)
     call MPI_BCAST(q2d_ms_file, len(q2d_ms_file), MPI_CHARACTER, 0, &
+        MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(q2d_direct_file, len(q2d_direct_file), MPI_CHARACTER, 0, &
         MPI_COMM_WORLD, mpi_ierr)
   end if
 #endif
@@ -786,7 +799,18 @@ program epic
           trim(q2dfile), q2d_area_ang2
     end if
   end if
-  use_q2d_full = (len_trim(q2d_ms_file) > 0)
+  use_q2d_direct = (len_trim(q2d_direct_file) > 0)
+  if (use_q2d_direct) then
+    use_q2d_full = .true.
+    if (mpi_rank == 0) write(6, '("q2d direct Fortran wavefunction table requested: ",a)') &
+        trim(q2d_direct_file)
+    if (len_trim(q2d_ms_file) > 0 .and. mpi_rank == 0) then
+      write(6, '("q2d direct mode overrides external ms table: ",a)') trim(q2d_ms_file)
+    end if
+    q2d_ms_file = trim(prefix)//'.epic.q2d.ms'
+  else
+    use_q2d_full = (len_trim(q2d_ms_file) > 0)
+  end if
   if (use_q2d_full) then
     if (use_q2d) then
       if (mpi_rank == 0) write(6, '("q2d keldysh table supplied; ignoring q->0 q2d table")')
@@ -857,8 +881,16 @@ program epic
   degrid(:,:,:) = degrid(:,:,:) / rytoev
 
   if (use_q2d_full) then
-    q2d_nrows = nwin * (nemax + ndemax)
     if (mpi_rank == 0) then
+      if (use_q2d_direct) then
+        call q2d_build_ms_table_direct(trim(q2d_direct_file), &
+            trim(q2d_ms_file), q2d_ierr)
+        if (q2d_ierr /= 0) then
+          write(0, '("Fortran q2d wavefunction M/S build failed, ierr=",i0)') q2d_ierr
+          stop 1
+        end if
+      end if
+      q2d_nrows = nwin * (nemax + ndemax)
       open(newunit=q2d_unit, file=trim(prefix)//'.epic.q2d', &
           status='replace', form='formatted', iostat=q2d_ierr)
       if (q2d_ierr /= 0) then
@@ -867,32 +899,33 @@ program epic
       end if
       write(q2d_unit, '(a)') '# EPIC STAR q2d keldysh energy v1'
       write(q2d_unit, '(2i10)') q2d_nrows, nmodes
-    end if
-    do q2d_ii = 1, nwin
-      allocate(q2d_egrid_w(nemax + ndemax))
-      do q2d_jj = 1, nemax + ndemax
-        q2d_egrid_w(q2d_jj) = egrid(q2d_jj, q2d_ii, 1) * rytoev
-      end do
-      call q2d_compute_energy_rates(trim(q2d_ms_file), nemax + ndemax, &
-          q2d_egrid_w, q2d_nmodes_e, q2d_rate_w, q2d_ierr)
-      if (q2d_ierr /= 0) then
-        write(0, '("q2d ms table read/Keldysh failed, ierr=",i0)') q2d_ierr
-        stop 1
-      end if
-      if (q2d_nmodes_e /= nmodes) then
-        write(0, '("q2d ms table mode count mismatch: ",2i0)') q2d_nmodes_e, nmodes
-        stop 1
-      end if
-      if (mpi_rank == 0) then
+      do q2d_ii = 1, nwin
+        allocate(q2d_egrid_w(nemax + ndemax))
+        do q2d_jj = 1, nemax + ndemax
+          q2d_egrid_w(q2d_jj) = egrid(q2d_jj, q2d_ii, 1) * rytoev
+        end do
+        call q2d_compute_energy_rates(trim(q2d_ms_file), nemax + ndemax, &
+            q2d_egrid_w, q2d_nmodes_e, q2d_rate_w, q2d_ierr)
+        if (q2d_ierr /= 0) then
+          write(0, '("q2d ms table read/Keldysh failed, ierr=",i0)') q2d_ierr
+          stop 1
+        end if
+        if (q2d_nmodes_e /= nmodes) then
+          write(0, '("q2d ms table mode count mismatch: ",2i0)') q2d_nmodes_e, nmodes
+          stop 1
+        end if
         do q2d_jj = 1, nemax + ndemax
           write(q2d_unit, '(*(es18.8,1x))') q2d_egrid_w(q2d_jj), &
               (q2d_rate_w(q2d_nu, q2d_jj), q2d_nu = 1, nmodes)
         end do
-      end if
-      deallocate(q2d_egrid_w, q2d_rate_w)
-    end do
-    if (mpi_rank == 0) then
+        deallocate(q2d_egrid_w, q2d_rate_w)
+      end do
       close(q2d_unit)
+      if (use_q2d_direct) then
+        open(newunit=q2d_unit, file=trim(q2d_ms_file), status='old', &
+            form='formatted', iostat=q2d_ierr)
+        if (q2d_ierr == 0) close(q2d_unit, status='delete')
+      end if
       write(6, '("Q2D Keldysh q-grid energy table written: ",a)') &
           trim(prefix)//'.epic.q2d'
     end if
