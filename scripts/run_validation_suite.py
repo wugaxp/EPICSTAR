@@ -115,6 +115,7 @@ def main(argv=None):
         ("cross_code_self_test", "cross_code_benchmark.py"),
         ("q2d_validation", "validate_q2d.py"),
         ("q2d_wavefunction_validation", "q2d_dipolar.py"),
+        ("q2d_fortran_validation", "validate_q2d_fortran.py"),
     ):
         cmd = [py, str(HERE / script)]
         if name in ("cross_code_self_test", "q2d_validation",

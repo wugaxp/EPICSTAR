@@ -121,6 +121,7 @@
   ! dm-qe/QE 8 build in this repository.
   !============================================!
   program tauepic
+    use q2d_keldysh_mod, only : q2d_read_energy_table
     implicit none
 
     integer, parameter  :: dp = kind(1.d0)
@@ -162,6 +163,7 @@
     logical                                 :: crta, epic
     logical                                 :: lfroh,thomasfermi, impurity, fixed_imp, fixed_n
     logical                                 :: qdir_mode, qdir_file_exists, qdir_marker, q2d_file_exists
+    logical                                 :: q2d_keldysh_file_exists
     logical                                 :: alloy, neutral, alloy_table_mode, strain_given
     logical                                 :: alloy_line_ok, alloy_constant, alloy_sige
     logical                                 :: has_energyso, has_energy
@@ -226,6 +228,10 @@
     real(dp) :: qdir_qx, qdir_qy, qdir_qz, qdir_ww, qdir_tt, qdir_pp, qdir_fr, qdir_cc
     real(dp) :: wf_l, c2_l, invwf_l, nf_l, wgt_l
     real(dp), dimension(:,:),   allocatable :: fe, feminusone, neg_dfde, tau, invtau_imp
+    character(len=256)                      :: q2d_keldysh_file
+    integer                                 :: q2d_nE, q2d_nmodes, q2d_ierr, q2d_ie, q2d_i, q2d_idx
+    real(dp), dimension(:),     allocatable :: q2d_egrid, q2d_rate_row
+    real(dp), dimension(:,:),   allocatable :: q2d_rate_tab, invtau_q2d
     real(dp), dimension(:),     allocatable :: tau_mid, invtau_imp_mid, invtau_neutral_mid
     real(dp), dimension(:,:),   allocatable :: invtau_mid
     real(dp), dimension(:,:),   allocatable :: invtau_alloy, invtau_neutral
@@ -840,6 +846,36 @@
       end do
       close(file_unit)
       write(6,*) "epic.g2 file read"
+
+      ! Optional full q-grid Q2D Keldysh energy table written by epic.x from
+      ! the wavefunction-resolved M/S table.  Add its rates directly to the
+      ! energy-resolved scattering rate; do not double count the q=0 q2d
+      ! completion when this table is used.
+      q2d_keldysh_file = trim(prefix)//'epic.q2d'
+      inquire(file=trim(q2d_keldysh_file), exist=q2d_keldysh_file_exists)
+      if (q2d_keldysh_file_exists) then
+         call q2d_read_energy_table(trim(q2d_keldysh_file), q2d_nE, q2d_nmodes, &
+             q2d_egrid, q2d_rate_tab, q2d_ierr)
+         if (q2d_ierr /= 0) then
+            write(0, '("cannot read q2d keldysh table: ",a," ierr=",i0)') &
+                trim(q2d_keldysh_file), q2d_ierr
+            stop 1
+         end if
+         if (q2d_nmodes /= nmodes) then
+            write(0, '("q2d keldysh mode mismatch: ",2i0)') q2d_nmodes, nmodes
+            stop 1
+         end if
+         allocate(invtau_q2d(nmodes,nlines))
+         invtau_q2d = zero
+         do q2d_ie = 1, q2d_nE
+            q2d_idx = minloc(abs(en(:) - q2d_egrid(q2d_ie)), 1)
+            if (abs(en(q2d_idx) - q2d_egrid(q2d_ie)) <= 0.25_dp) then
+               invtau_q2d(:, q2d_idx) = invtau_q2d(:, q2d_idx) + q2d_rate_tab(:, q2d_ie)
+            end if
+         end do
+         write(6, '("q2d Keldysh energy table read: ",a," nE=",i0)') &
+             trim(q2d_keldysh_file), q2d_nE
+      end if
     end if
 
     if (lfroh .and. epic) then
@@ -1550,6 +1586,7 @@
              do nu = 1, nmodes
                 tau(i,mb) = tau(i,mb) + invtau(nu,i,mb)
              end do
+             if (allocated(invtau_q2d)) tau(i,mb) = tau(i,mb) + sum(invtau_q2d(:,i))
              if (impurity) tau(i,mb) = tau(i,mb) + invtau_imp(i,mb)
              if (neutral) tau(i,mb) = tau(i,mb) + invtau_neutral(i,mb)
              if (alloy) tau(i,mb) = tau(i,mb) + invtau_alloy(4,i)
@@ -2184,6 +2221,9 @@
     deallocate(fe     )
     if (allocated(tau_mid))       deallocate(tau_mid)
     if (allocated(invtau_mid))    deallocate(invtau_mid)
+    if (allocated(q2d_egrid))     deallocate(q2d_egrid)
+    if (allocated(q2d_rate_tab))  deallocate(q2d_rate_tab)
+    if (allocated(invtau_q2d))    deallocate(invtau_q2d)
     if (allocated(invtau_imp_mid)) deallocate(invtau_imp_mid)
     if (allocated(invtau_neutral_mid)) deallocate(invtau_neutral_mid)
     if (allocated(invtau))       deallocate(invtau)

@@ -270,7 +270,9 @@ a zero-3D-coupling `.froh` companion.  `epic.x` accepts the optional Q2D file
 as line 10 and adds the q→0 dipolar contribution to `g2` through the existing
 band-overlap weights; `tau.epic.x` detects the `.q2d` table and suppresses the
 analytic 3D rate.  `q2d_s2` is the current out-of-plane `S^2` hook (default
-0).  The full q-resolved/wavefunction stage remains:
+0).  Stages 2 (wavefunction M/S) and 4 (periodic-q Keldysh) are now
+implemented and connected through `prefix.epic.q2d`; the remaining route
+items below are retained as the design checklist:
 
 1. **2D polar input/table (`frohlich.x`).** Add an explicit opt-in 2D mode
    (e.g. `lfroh_2d`/`dipole_2d`) that reads the slab height \(c\), in-plane
@@ -314,24 +316,32 @@ and `dyn.xml`, evaluates atom-resolved \(M_{\kappa mn}\) and
 \(S_{\kappa mn}\), sums the Q2D vertex over in-plane \(G_\parallel\), and
 can update the per-mode `S^2` values in `.froh.q2d` (which `epic.x` consumes).
 It also implements the exact parabolic 2D Keldysh integral and a generic
-periodic-band q-grid scattering integral (`keldysh_rate_2d_grid`) for stage
-4 validation.  The Fortran `tau.epic.x` transport grid does not yet call
-the q-resolved Python kernel; therefore the mobile-carrier results in
-`epic.x`/`tau.epic.x` remain the Gaussian-EPA q→0 completion, not a full
-q-resolved MoS2/graphane transport calculation.  This boundary is explicit.
+periodic-band q-grid scattering integral (`keldysh_rate_2d_grid`), and
+`--export-ms` writes the wavefunction M/S -> `|g(k,q)|^2` table.  The
+Fortran module `q2d_keldysh_mod.f90` performs the periodic-k/q Keldysh sum
+from that table: `epic.x` optionally reads it as input line 11 and writes
+`prefix.epic.q2d`, while `tau.epic.x` detects and adds that energy-resolved
+rate to `invtau`.  The M/S wavefunction/FFT extraction itself remains in
+`q2d_dipolar.py` (Fortran consumes the exported table); the full
+MoS2/graphane transport comparison remains limited by the available DFPT
+q-grid and SOC/phonon data, as documented in `docs/Q2D_MOS2_COMPARISON.md`.
 
 ### 5.5 Local validation of the Q2D path
 
 | Check | Result |
 |---|---|
 | `scripts/validate_q2d.py --self-test` | PASS (format, geometry, symmetry, positive/negative rejection) |
+| `scripts/q2d_dipolar.py --self-test` and `scripts/validate_q2d.py --self-test` | PASS; wavefunction M/S and parabolic/grid 2D Keldysh checks |
+| `scripts/validate_q2d_fortran.py` | PASS; independent Fortran periodic-k/q Keldysh kernel matches Python to 1.27e-9 relative |
+| `epic.x` with 11th-line Q2D M/S table (np=1 and np=2) | exit 0; writes `si.epic.q2d`; MPI path completes |
+| `tau.epic.x` with `si.epic.q2d` | exit 0; reads the q2d energy table and adds its rate to `invtau` |
 | `frohlich.x` on `GaAs.dyn1` with `lfroh_2d=.true., nmesh=11` | writes `.froh.q2d`; `area=13.337874 Ang^2`, `c=3.204294 Ang`, `alpha2D trace=6.549174 Ang`; `.froh` has zero 3D `c2` |
 | `scripts/validate_q2d.py GaAs.dyn1.froh.q2d --froh GaAs.dyn1.froh` | PASS, including mode-count and zero-3D-companion invariants |
 | `epic.x` baseline on `epicstar_smoke/si.epa.k` (Gaussian, GPU contract off) | exit 0; legacy output unchanged in format |
 | `epic.x` with a Q2D table on the same `epa.k` | exit 0; q2d read and `g2` changed as expected; baseline separated |
 | `epic.x` MPI (`mpirun -np 2`) with Q2D table | exit 0; q2d reduction path completes |
 | `tau.epic.x` with `<frohname>.q2d` and matching production transport files | exit 0; prints `q2d table detected: Q2D correction is already in epic.g2; no analytic 3D Frohlich rate added` |
-| `scripts/run_validation_suite.py --tool-dir /home/wug/QE-dm/bin` | PASS 6, FAIL 0, SKIP 7 (data-dependent validators; see final run) |
+| `scripts/run_validation_suite.py --tool-dir /home/wug/QE-dm/bin` | PASS 7, FAIL 0, SKIP 7 (data-dependent validators; see final run) |
 
 The GaAs benchmark is used only as a structural/format regression for the
 local Frohlich driver; it is a 3D test crystal, not a 2D Q2D benchmark.  The
@@ -365,9 +375,13 @@ DFPT mobility comparison to the published graphane curves.
 
 The exact parabolic 2D Keldysh reference (`q2d_rate_2d_parabolic`) is finite
 and decreases strongly when `alpha2D` is enabled; the generic periodic-grid
-form is `keldysh_rate_2d_grid`.  These are the direct implementation of
-stage 4; the current Fortran `tau.epic.x` production transport still uses
-the q→0 completion in `epic.g2` rather than calling the Python q-grid
-kernel.  Full MoS2/graphane mobility comparison against DFPT/EPW and the
-paper's Wannier-Fourier curves requires a complete 2D DFPT phonon/EPA
-dataset and remains explicitly open.
+form is `keldysh_rate_2d_grid`.  The Fortran q2d Keldysh module is
+regression-tested against an independent Python evaluation by
+`scripts/validate_q2d_fortran.py` and is linked into both `epic.x` and
+`tau.epic.x`.  The local MoS2 q-grid mobility comparison is in
+`docs/Q2D_MOS2_COMPARISON.md`: at 12x12 k / 300 K the q2d-only mobility is
+`2.541E+04`, `2.23E+03`, and `674 cm^2/Vs` for 4x4, 6x6 and 12x12 q meshes,
+respectively; the last is within 1.6x of the `~410 cm^2/Vs` PRB 85, 115317
+value and within 3x of the `~221 cm^2/Vs` arXiv:2312.00577 value.  The
+q mesh is still not converged, and the Gamma-only DFPT/non-SOC PBE setup is
+a benchmark rather than a production prediction.

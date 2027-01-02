@@ -185,34 +185,36 @@ step and leave the `.froh` filename blank in `tau.epic.x` input.
 `frohlich.x` writes `prefix.dyn1.froh.q2d` with the slab area, effective
 thickness, in-plane \(\alpha^{2D}=c(\epsilon^{\infty}-1)/(4\pi)\) and
 mode-resolved in-plane/out-of-plane Q2D strengths; the companion
-`prefix.dyn1.froh` has zero 3D coupling.  Append the `.froh.q2d` filename as
-the optional **10th line** of `epic.in`; `epic.x` adds the q→0 Q2D contribution
-to `g2` using the existing band-overlap weights, and `tau.epic.x` detects the
-`.q2d` file so it does not add a 3D Fröhlich rate.  `q2d_s2` is the
-out-of-plane `S^2` factor (default 0).  This is a q→0 long-wavelength
-completion using the q=0 Gamma modes; band-resolved wavefunction `M/S`
-overlaps and a q-resolved 2D Keldysh scattering kernel remain open (see
-`VALIDATION_AND_ROADMAP.md` §5).
-**Wavefunction-resolved M/S and 2D Keldysh reference:**
+`prefix.dyn1.froh` has zero 3D coupling.  The legacy route passes
+`.froh.q2d` as the optional **10th line** of `epic.in` (q→0 completion only).
+
+For the full q-grid path, extract the wavefunction M/S -> `|g(k,q)|^2`
+table and pass it as the optional **11th line** of `epic.in`:
 
 ```bash
-python scripts/q2d_dipolar.py --probe-save --save prefix.save --band-v 13 --k-index 4
-python scripts/q2d_dipolar.py --template-q2d prefix.dyn1.froh.q2d \
-       --save prefix.save --dyn prefix.dyn1.xml
-python scripts/q2d_dipolar.py --update-q2d prefix.dyn1.froh.q2d \
-       --save prefix.save --dyn prefix.dyn1.xml --band-c 13 --k-index 4
-python scripts/q2d_dipolar.py --self-test
+python scripts/q2d_dipolar.py --export-ms prefix.q2d.ms \
+       --save prefix.save --dyn prefix.dyn1.xml \
+       --q-mesh 6 6 --bands 13 14 --gmax 0
+# epic.in: line 10 blank, line 11 = prefix.q2d.ms
+$QE_BIN/epic.x < epic.in > epic.out
+$QE_BIN/tau.epic.x < tau.in > tau.out
 ```
 
-`q2d_dipolar.py` computes the atom- and band-resolved overlaps
-`M_{\kappa mn}`/`S_{\kappa mn}` directly from QE wavefunction files, sums
-the Q2D dipolar vertex over in-plane `G_parallel`, and provides the exact
-parabolic 2D Keldysh integral plus a generic periodic-band q-grid rate.
-`--update-q2d` writes the mode-level wavefunction `S^2` factors into the
-Q2D table consumed by `epic.x`; `frohlich.x`/`epic.x` then use those values
-without Wannier projection.  The Fortran production path still uses the
-q=0 completion; a full q-resolved 2D kernel inside `tau.epic.x` remains
-open and the Python reference is independent of the Fortran transport grid.
+`epic.x` calls the Fortran `q2d_keldysh_mod.f90` q-grid Keldysh kernel and
+writes `prefix.epic.q2d`; `tau.epic.x` detects and adds it to `invtau`.
+Line 11 disables the old line-10 q→0 term, preventing double counting.
+The wavefunction overlaps `M`/`S` and Q2D vertex are extracted from QE
+`prefix.save` wavefunctions and phonon XML by `q2d_dipolar.py`; the
+Fortran module consumes the exported `|g(k,q)|^2` table.  No Wannier
+projection is used.  The earlier `--update-q2d`, `--template-q2d`,
+`--probe-save` and `--self-test` options remain available; the exact
+parabolic and periodic-grid reference functions are retained for
+validation.
+
+```bash
+python scripts/validate_q2d_fortran.py   # independent Fortran Keldysh regression
+python scripts/run_validation_suite.py --tool-dir /home/wug/QE-dm/bin
+```
 
 
 ### Step 3 - SCF with empty bands

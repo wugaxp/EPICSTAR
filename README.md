@@ -216,32 +216,32 @@ legacy spherical path is preserved byte-for-byte in behavior.
 The qdir path still evaluates the Fröhlich rate with the existing
 isotropic effective-mass formula per direction; full anisotropic band
 effective masses are not yet included.  For 2D polar materials,
-`frohlich.x` now has an opt-in **Q2D long-wavelength mode** (`lfroh_2d=.true.`,
-with `loto_2d=.true.` recommended).  It writes `prefix.dyn1.froh.q2d` with
-the slab area/effective thickness, the in-plane Cartesian
-\(\alpha^{2D}=c(\epsilon^{\infty}-1)/(4\pi)\), and mode-resolved in-plane
-/ out-of-plane Q2D strengths.  The companion `prefix.dyn1.froh` is written
-with zero 3D coupling so that `tau.epic.x` does not add a 3D Fröhlich rate.
-Pass the Q2D filename as an optional **10th line** of `epic.in`; `epic.x`
-adds the long-wavelength q→0 Q2D contribution to `g2` using the existing
-band-overlap weights.  The optional `q2d_s2` namelist value multiplies the
-out-of-plane (`S^2`) term (default `0.0`; set it from a wavefunction
-\(S_{\kappa mn}\) calculation for a quantitative out-of-plane model).
-This is a long-wavelength completion, not a replacement for the full
-q-resolved Q2D formalism: `tau.epic.x` does not yet evaluate the 2D
-Keldysh scattering integral separately, and `frohlich.x` uses the q=0
-dynamical-matrix modes (TO eigenvectors) rather than a full 2D LO-TO
-branch.  See `docs/VALIDATION_AND_ROADMAP.md` §5 for the equations,
-validation and remaining boundaries.
-branch.  The wavefunction-resolved side is provided by
-`scripts/q2d_dipolar.py`: it reads QE `prefix.save` wavefunctions and a QE
-`dyn.xml`, evaluates atom-resolved `M`/`S` overlaps and the Q2D vertex, and
-can update the per-mode `S^2` column of a `.froh.q2d` table
-(`--update-q2d`); its reference 2D Keldysh integral is
-`q2d_rate_2d_parabolic` and its generic periodic-grid form is
-`keldysh_rate_2d_grid`.  This is the no-Wannier path used for the MoS2 and
-graphane(-like) wavefunction validation; it does not replace the Fortran
-Gaussian EPA production path.
+`frohlich.x` has an opt-in **Q2D long-wavelength mode**
+(`lfroh_2d=.true.`, with `loto_2d=.true.` recommended).  It writes
+`prefix.dyn1.froh.q2d` with the slab area/effective thickness, the in-plane
+Cartesian \(\alpha^{2D}=c(\epsilon^{\infty}-1)/(4\pi)\), and
+mode-resolved in-plane/out-of-plane Q2D strengths; the companion
+`prefix.dyn1.froh` has zero 3D coupling.
+
+Two Q2D routes are available:
+
+- **Legacy q→0 completion:** pass `.froh.q2d` as the optional **10th line**
+  of `epic.in`; `epic.x` adds the q→0 term to `g2`.
+- **Full q-grid wavefunction/Keldysh path (new):**
+  `scripts/q2d_dipolar.py` reads QE `prefix.save` wavefunctions and the
+  QE phonon XML, computes atom-resolved `M`/`S`, sums the Q2D vertex over
+  in-plane `G_parallel`, and writes a wavefunction M/S -> `|g(k,q)|^2`
+  table (`--export-ms`).  Pass this table as the optional **11th line**
+  of `epic.in` (or as the next line after the blank 10th line).  Fortran
+  `q2d_keldysh_mod.f90` performs the periodic-k/q Keldysh sum and writes
+  `prefix.epic.q2d`; `tau.epic.x` detects it automatically and adds the
+  energy-resolved rate to `invtau`.  Supplying line 11 disables the old
+  line-10 q→0 completion to avoid double counting.
+- `--update-q2d` remains available for the legacy q→0 table; the
+  wavefunction sidecar also provides exact parabolic and periodic-grid
+  reference functions for validation.  No Wannier projection is used.
+See `docs/VALIDATION_AND_ROADMAP.md` §5 and `docs/Q2D_MOS2_COMPARISON.md`
+for equations, validation, MoS2 comparison and boundaries.
 
 #### `tau.epic.x`
 

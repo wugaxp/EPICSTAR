@@ -376,6 +376,7 @@ program epic
   use epic_blas_mod, only : zgemv
   use epic_profile_mod, only : wall_time, prof_sym_time, prof_build_time, prof_contract_time
   use epic_stream_mod, only : index_unformatted_stream
+  use q2d_keldysh_mod, only : q2d_compute_energy_rates
 #ifdef __CUDA
   use epic_gpu_bind_mod, only : epic_gpu_sparse_contract
 #endif
@@ -418,6 +419,10 @@ program epic
   integer :: ext_nbucket
   integer, allocatable :: ext_head(:), ext_next(:)
   character(len=256) :: fni, prefix, job, fmt, eigfile, qdirfile, q2dfile, dummyc
+  character(len=256) :: q2d_ms_file
+  logical :: use_q2d_full
+  integer :: q2d_ierr, q2d_nmodes_e, q2d_nE, q2d_ii, q2d_jj, q2d_nu, q2d_unit, q2d_nrows
+  real(dp), allocatable :: q2d_egrid_w(:), q2d_rate_w(:,:)
   character(len=32) :: s1, s2, s3, s4, s5
   character(len=64) :: env_buf
   real(dp) :: dx
@@ -551,6 +556,9 @@ program epic
     q2dfile = ' '
     read(5, '(a)', iostat=ios) q2dfile
     if (ios /= 0) q2dfile = ' '
+    q2d_ms_file = ' '
+    read(5, '(a)', iostat=ios) q2d_ms_file
+    if (ios /= 0) q2d_ms_file = ' '
   end if
 #ifdef __MPI
   if (mpi_size > 1) then
@@ -575,6 +583,8 @@ program epic
     call MPI_BCAST(qdirfile, len(qdirfile), MPI_CHARACTER, 0, &
         MPI_COMM_WORLD, mpi_ierr)
     call MPI_BCAST(q2dfile, len(q2dfile), MPI_CHARACTER, 0, &
+        MPI_COMM_WORLD, mpi_ierr)
+    call MPI_BCAST(q2d_ms_file, len(q2d_ms_file), MPI_CHARACTER, 0, &
         MPI_COMM_WORLD, mpi_ierr)
   end if
 #endif
@@ -776,6 +786,13 @@ program epic
           trim(q2dfile), q2d_area_ang2
     end if
   end if
+  use_q2d_full = (len_trim(q2d_ms_file) > 0)
+  if (use_q2d_full) then
+    if (use_q2d) then
+      if (mpi_rank == 0) write(6, '("q2d keldysh table supplied; ignoring q->0 q2d table")')
+      use_q2d = .false.
+    end if
+  end if
   if (use_ext_eig) then
     call read_external_eig(trim(eigfile), xk_ext, et_ext, nk_ext, nbnd_ext)
     if (nbnd_ext < nbnd) then
@@ -838,6 +855,48 @@ program epic
   enddo
   egrid(:,:,:) = egrid(:,:,:) / rytoev
   degrid(:,:,:) = degrid(:,:,:) / rytoev
+
+  if (use_q2d_full) then
+    q2d_nrows = nwin * (nemax + ndemax)
+    if (mpi_rank == 0) then
+      open(newunit=q2d_unit, file=trim(prefix)//'.epic.q2d', &
+          status='replace', form='formatted', iostat=q2d_ierr)
+      if (q2d_ierr /= 0) then
+        write(0, '("cannot write q2d energy table: ",a)') trim(prefix)//'.epic.q2d'
+        stop 1
+      end if
+      write(q2d_unit, '(a)') '# EPIC STAR q2d keldysh energy v1'
+      write(q2d_unit, '(2i10)') q2d_nrows, nmodes
+    end if
+    do q2d_ii = 1, nwin
+      allocate(q2d_egrid_w(nemax + ndemax))
+      do q2d_jj = 1, nemax + ndemax
+        q2d_egrid_w(q2d_jj) = egrid(q2d_jj, q2d_ii, 1) * rytoev
+      end do
+      call q2d_compute_energy_rates(trim(q2d_ms_file), nemax + ndemax, &
+          q2d_egrid_w, q2d_nmodes_e, q2d_rate_w, q2d_ierr)
+      if (q2d_ierr /= 0) then
+        write(0, '("q2d ms table read/Keldysh failed, ierr=",i0)') q2d_ierr
+        stop 1
+      end if
+      if (q2d_nmodes_e /= nmodes) then
+        write(0, '("q2d ms table mode count mismatch: ",2i0)') q2d_nmodes_e, nmodes
+        stop 1
+      end if
+      if (mpi_rank == 0) then
+        do q2d_jj = 1, nemax + ndemax
+          write(q2d_unit, '(*(es18.8,1x))') q2d_egrid_w(q2d_jj), &
+              (q2d_rate_w(q2d_nu, q2d_jj), q2d_nu = 1, nmodes)
+        end do
+      end if
+      deallocate(q2d_egrid_w, q2d_rate_w)
+    end do
+    if (mpi_rank == 0) then
+      close(q2d_unit)
+      write(6, '("Q2D Keldysh q-grid energy table written: ",a)') &
+          trim(prefix)//'.epic.q2d'
+    end if
+  end if
 
   allocate(x_q(3, nqs))
   allocate(q_load(mpi_size))

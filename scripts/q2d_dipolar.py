@@ -520,6 +520,183 @@ def _self_test() -> int:
     return 0
 
 
+
+def read_band_data(save_dir: Path):
+    """Read QE eigenvalue blocks and Cartesian/crystal k points from XML.
+
+    QE's ``data-file-schema.xml`` stores eigenvalues in Hartree and k points
+    in Cartesian coordinates in units of 2*pi/alat.  The returned k points
+    are fractional coordinates in the primitive reciprocal basis.
+    """
+    xml_path = save_dir / "data-file-schema.xml"
+    root = ET.parse(xml_path).getroot()
+    ast = root.find(".//atomic_structure")
+    if ast is None:
+        raise ValueError("missing atomic_structure")
+    alat = float(ast.attrib.get("alat", "1.0"))
+    sv = read_save_xml(save_dir)
+    B = reciprocal_cell(sv.cell)
+    kpts = []
+    eig = []
+    for ks in root.findall(".//band_structure/ks_energies"):
+        ktxt = ks.findtext("k_point") or ""
+        kcart = np.array([float(x) for x in ktxt.split()[:3]], dtype=float)
+        kfrac = (kcart * (2.0 * math.pi / alat)) @ np.linalg.inv(B)
+        etxt = ks.findtext("eigenvalues") or ""
+        vals = np.fromstring(etxt, sep=" ", dtype=float)
+        kpts.append(kfrac)
+        eig.append(vals * HARTREE_EV)
+    if not kpts:
+        raise ValueError("no ks_energies blocks in save XML")
+    return np.array(kpts), eig, alat
+
+
+def _periodic_dist(a, b):
+    d = a - b
+    d -= np.round(d)
+    return float(np.linalg.norm(d[:2]))
+
+
+def _find_k_index(kfracs, target):
+    best = 0
+    best_d = 1.0e30
+    for i, k in enumerate(kfracs):
+        d = _periodic_dist(k, target)
+        if d < best_d:
+            best_d = d
+            best = i
+    return best, best_d
+
+
+def build_q2d_ms_table(save_dir: Path, dyn_path: Path, q_mesh=(3, 3),
+                       bands=None, gmax: int = 1, temperature: float = 300.0,
+                       sigma_ev: float = 0.01):
+    """Export a wavefunction-resolved M/S -> |g(k,q)|^2 table for Fortran.
+
+    The table contains diagonal (same-band) Q2D matrix elements for every
+    periodic q shift in ``q_mesh`` (q=(0,0) is omitted because the dipolar
+    vertex vanishes there; the remaining q points are averaged by the
+    Fortran Keldysh kernel).  No Wannier projection or external code is used.
+    """
+    sv = read_save_xml(save_dir)
+    dyn = read_dyn_xml(dyn_path)
+    kxml, exml, alat = read_band_data(save_dir)
+    B = reciprocal_cell(sv.cell)
+    alpha, area_bohr2, c_bohr, nhat = alpha2d_bohr(dyn.epsilon, sv.cell)
+    if not sv.wfc_files:
+        raise FileNotFoundError(f"no wfc*.dat in {save_dir}")
+
+    # Match each wfc file to its XML band-energy entry and k index.
+    wfcs = []
+    for path in sv.wfc_files:
+        w = read_wfc(path)
+        # QE wfc header xk is already Cartesian in Bohr^-1
+        kfrac = w.k @ np.linalg.inv(B)
+        idx, dist = _find_k_index(kxml, kfrac)
+        if dist > 2.0e-3:
+            raise ValueError(f"wfc k point {kfrac} not found in XML (dist={dist})")
+        wfcs.append((idx, kfrac, w, path))
+    # Keep one wfc per XML k point (QE may write duplicates for SOC).
+    by_k = {}
+    for idx, kfr, w, path in wfcs:
+        by_k.setdefault(idx, (kfr, w, path))
+    if len(by_k) != len(kxml):
+        raise ValueError(f"only {len(by_k)} of {len(kxml)} XML k points have wfc files")
+    k_entries = [by_k[i] for i in range(len(kxml))]
+    if bands is None:
+        # Default to the lowest band with a nonzero gap above the occupied
+        # manifold is user-specific; default to band 0 for self-tests.
+        bands = [0]
+    bands = [int(b) for b in bands]
+    max_band = max(bands) + 1
+    # Determine the k+q partner using the XML-enumerated k mesh.
+    nq1, nq2 = int(q_mesh[0]), int(q_mesh[1])
+    if nq1 < 1 or nq2 < 1:
+        raise ValueError("q_mesh must be positive")
+    q_rows = []
+    for iq1 in range(nq1):
+        for iq2 in range(nq2):
+            if iq1 == 0 and iq2 == 0:
+                continue
+            qfrac = np.array([iq1 / nq1, iq2 / nq2, 0.0])
+            q_rows.append(qfrac)
+    if not q_rows:
+        raise ValueError("q_mesh has no nonzero q points")
+    nq = len(q_rows)
+    nk = len(k_entries)
+    qvecs = [q[0] * B[0] + q[1] * B[1] for q in q_rows]
+    # Precompute k+q mapping and squared Q2D vertex for each band/q/mode/k.
+    r = grid_coordinates(sv.fft_shape, sv.cell)
+    z = r @ nhat
+    c = float(c_bohr)
+    z_atoms = np.mod(dyn.positions_bohr @ nhat, c)
+    taus = dyn.positions_bohr
+    omega_bohr = dyn.frequencies_cm1 * CM1_HARTREE
+    # Real-space wavefunctions (one per k and selected band).
+    psi = {}
+    for ik, (_, w, _) in enumerate(k_entries):
+        psi[ik] = {}
+        for ib in bands:
+            if ib >= w.nbnd:
+                raise ValueError(f"band {ib} >= nbnd {w.nbnd} at k {ik}")
+            psi[ik][ib] = wavefunction_rspace(w, ib, sv.fft_shape)
+    kq_map = np.zeros((nq, nk), dtype=int)
+    for iq, qf in enumerate(q_rows):
+        for ik, (kfr, _, _) in enumerate(k_entries):
+            target = kfr + qf
+            jk, dist = _find_k_index(kxml, target)
+            if dist > max(0.05, 2.0 / max(nq1, nq2)):
+                # The supplied k mesh is not commensurate with the q mesh.
+                raise ValueError(f"k+q missing for k={kfr}, q={qf} (dist={dist})")
+            kq_map[iq, ik] = jk
+
+    g2 = np.zeros((nk, len(bands), nq, len(dyn.frequencies_cm1)), dtype=float)
+    for iq, qf in enumerate(q_rows):
+        Q = qvecs[iq]
+        Q = Q - nhat * float(np.dot(Q, nhat))
+        for ik, (_, _, _) in enumerate(k_entries):
+            jk = kq_map[iq, ik]
+            for ib_i, ib in enumerate(bands):
+                for im, (freq, mode) in enumerate(zip(dyn.frequencies_cm1, dyn.modes)):
+                    if freq <= 0.0:
+                        continue
+                    # <psi_m(k+q)|...|psi_n(k)>; diagonal intraband.
+                    val = q2d_vertex_sum(
+                        psi[jk][ib], psi[ik][ib], r, z, z_atoms, taus,
+                        Q, B, mode, dyn.zstar, dyn.masses, omega_bohr[im],
+                        alpha, area_bohr2, nhat, gmax=gmax)
+                    g2[ik, ib_i, iq, im] = float(abs(val) ** 2) * HARTREE_EV ** 2
+    eband = np.array([exml[idx] for idx in range(len(kxml))], dtype=float)
+    ebands = eband[:, bands]
+    # Write the table consumed by q2d_keldysh_mod.f90 / epic.x.
+    out = ["# EPIC STAR q2d ms table v1",
+           f"{nk:d} {len(bands):d} {nq:d} {len(dyn.frequencies_cm1):d}",
+           f"{temperature:.10f} {sigma_ev:.10e}",
+           f"{area_bohr2:.12e}"]
+    for i in range(3):
+        out.append(" ".join(f"{alpha[i, j]:.12e}" for j in range(3)))
+    for ik, (kfr, _, _) in enumerate(k_entries):
+        vals = " ".join(f"{ebands[ik, j]:.12e}" for j in range(len(bands)))
+        out.append(f"{kfr[0]:.12e} {kfr[1]:.12e} {vals}")
+    for iq, qf in enumerate(q_rows):
+        maps = " ".join(str(int(kq_map[iq, ik]) + 1) for ik in range(nk))
+        out.append(f"{qf[0]:.12e} {qf[1]:.12e} {maps}")
+    out.append(" ".join(f"{f:.8f}" for f in dyn.frequencies_cm1))
+    for iq in range(nq):
+        for im in range(len(dyn.frequencies_cm1)):
+            for ik in range(nk):
+                vals = " ".join(f"{g2[ik, j, iq, im]:.12e}" for j in range(len(bands)))
+                out.append(vals)
+    return "\n".join(out) + "\n", {
+        "nk": nk, "nbnd": len(bands), "nq": nq,
+        "nmodes": len(dyn.frequencies_cm1), "q_rows": len(q_rows),
+        "area_bohr2": area_bohr2, "height_bohr": c_bohr,
+        "alpha_trace_bohr": float(np.trace(alpha)),
+        "bands": bands,
+        "max_g2_eV2": float(np.max(g2)) if g2.size else 0.0,
+    }
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--self-test", action="store_true")
@@ -535,6 +712,16 @@ def main(argv=None):
                     help="update a .froh.q2d table with wavefunction S^2")
     ap.add_argument("--template-q2d", type=Path,
                     help="write a .froh.q2d template from dyn.xml")
+    ap.add_argument("--export-ms", type=Path,
+                    help="export wavefunction M/S -> |g(k,q)|^2 table for Fortran")
+    ap.add_argument("--q-mesh", type=int, nargs=2, default=[3, 3],
+                    help="2D q mesh (nq1 nq2) for --export-ms")
+    ap.add_argument("--bands", type=int, nargs="*", default=None,
+                    help="zero-based band indices for --export-ms")
+    ap.add_argument("--gmax", type=int, default=1,
+                    help="G_parallel shell cutoff for Q2D vertex")
+    ap.add_argument("--ms-temperature", type=float, default=300.0)
+    ap.add_argument("--ms-sigma", type=float, default=0.01)
     ns = ap.parse_args(argv)
     if ns.self_test:
         return _self_test()
@@ -543,6 +730,16 @@ def main(argv=None):
             ap.error("--probe-save requires --save")
         print(json.dumps(probe_save(ns.save, ns.band_v, ns.band_c,
                                     ns.k_index), indent=2))
+        return 0
+    if ns.export_ms:
+        if not (ns.save and ns.dyn):
+            ap.error("--export-ms requires --save and --dyn")
+        text, meta = build_q2d_ms_table(
+            ns.save, ns.dyn, q_mesh=tuple(ns.q_mesh), bands=ns.bands,
+            gmax=ns.gmax, temperature=ns.ms_temperature,
+            sigma_ev=ns.ms_sigma)
+        ns.export_ms.write_text(text)
+        print(json.dumps({"wrote": str(ns.export_ms), **meta}, indent=2))
         return 0
     if ns.template_q2d:
         if not (ns.save and ns.dyn):

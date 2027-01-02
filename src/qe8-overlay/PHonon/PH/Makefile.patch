@@ -1,8 +1,6 @@
-diff --git a/PHonon/PH/Makefile b/PHonon/PH/Makefile
-index b17c1765a..c24dd5b53 100644
 --- a/PHonon/PH/Makefile
 +++ b/PHonon/PH/Makefile
-@@ -194,7 +194,7 @@ TLDEPS=pwlibs lrmods
+@@ -194,7 +194,7 @@
  include ../../install/tldeps
  
  all : phlibs ph.x dynmat.x matdyn.x q2r.x lambda.x fqha.x q2qstar.x \
@@ -11,7 +9,7 @@ index b17c1765a..c24dd5b53 100644
  
  phlibs : libph.a
  
-@@ -238,6 +238,30 @@ epa.x : epa.o libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
+@@ -238,7 +238,34 @@
  	$(LD) $(LDFLAGS) -o $@ epa.o libph.a \
                   $(LRMODS) $(PWOBJS) $(QEMODS) $(QELIBS)
  	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
@@ -21,24 +19,28 @@ index b17c1765a..c24dd5b53 100644
 +EPIC_GPU_OBJS =
 +endif
 +EPIC_GPU_LIBS = $(if $(EPIC_GPU_OBJS),-lstdc++)
-+
+ 
 +NVCC ?= nvcc
 +epic_gpu_sparse.o : epic_gpu_sparse.cu
 +	$(NVCC) -O3 -c --gpu-architecture=sm_$(CUDA_ARCH) epic_gpu_sparse.cu -o $@
 +
-+epic.x : epic.o $(EPIC_GPU_OBJS) libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
-+	$(LD) $(LDFLAGS) -o $@ epic.o $(EPIC_GPU_OBJS) libph.a \
++epic.x : epic.o q2d_keldysh_mod.o $(EPIC_GPU_OBJS) libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
++	$(LD) $(LDFLAGS) -o $@ epic.o q2d_keldysh_mod.o $(EPIC_GPU_OBJS) libph.a \
 +                 $(LRMODS) $(PWOBJS) $(QEMODS) $(QELIBS) $(EPIC_GPU_LIBS)
 +	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
 +
-+tau.epic.x : tau.epic.o
-+	$(LD) $(LDFLAGS) -o $@ tau.epic.o
++tau.epic.x : tau.epic.o q2d_keldysh_mod.o
++	$(LD) $(LDFLAGS) -o $@ tau.epic.o q2d_keldysh_mod.o
 +	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
++
++epic.o : q2d_keldysh_mod.o
++tau.epic.o : q2d_keldysh_mod.o
 +
 +frohlich.x : frohlich.o libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
 +	$(LD) $(LDFLAGS) -o $@ frohlich.o libph.a \
 +                 $(LRMODS) $(PWOBJS) $(QEMODS) $(QELIBS)
 +	- ( cd ../../bin ; ln -fs ../PHonon/PH/$@ . )
- 
++
  dvscf_q2r.x : dvscf_q2r.o libph.a $(PWOBJS) $(LRMODS) $(QEMODS)
  	$(LD) $(LDFLAGS) -o $@ dvscf_q2r.o libph.a \
+          $(LRMODS) $(PWOBJS) $(QEMODS) $(QELIBS)

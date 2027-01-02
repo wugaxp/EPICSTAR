@@ -664,18 +664,20 @@ record:
   spherical path.  The same effective-mass formula is used per direction;
   anisotropic band masses remain explicit future work.  An opt-in
   long-wavelength Q2D path (`frohlich.x lfroh_2d=.true.` -> `.froh.q2d`;
-  `epic.in` line 10) now adds the q→0 dipolar term with
+  `epic.in` line 10) adds the q→0 dipolar term with
   \(\alpha^{2D}=c(\epsilon^{\infty}-1)/(4\pi)\) and mode effective
-  charges; `q2d_s2` is the out-of-plane `S^2` hook.  The current path uses
-  q=0 Gamma modes and does not yet implement band-resolved wavefunction
-  `M/S` overlaps or a full q-resolved 2D Keldysh scattering kernel; see
-  `docs/VALIDATION_AND_ROADMAP.md` §5.
-  The wavefunction sidecar `scripts/q2d_dipolar.py` was added and validated
-  on local MoS2 and graphane-like C/H QE saves (`M(q=0)=1`, nonzero `S`,
-  FFT norm; exact parabolic 2D Keldysh integral and periodic-grid kernel).
-  It can update the per-mode `S^2` column of `.froh.q2d`; Fortran
-  `epic.x`/`tau.epic.x` production transport still uses the Gaussian q=0
-  completion rather than calling the Python q-grid kernel.
+  charges; `q2d_s2` is the out-of-plane `S^2` hook.
+  `scripts/q2d_dipolar.py` now also exports a complete wavefunction M/S ->
+  `|g(k,q)|^2` table (`--export-ms`) from QE save wavefunctions and phonon
+  XML.  The optional 11th `epic.in` line names this table; Fortran
+  `q2d_keldysh_mod.f90` performs the periodic-k/q Keldysh sum and writes
+  `prefix.epic.q2d`, which `tau.epic.x` detects and adds to `invtau`.
+  This is the production q-grid Q2D path; line 11 supersedes line 10 to
+  avoid double counting.  The q2d module is independent of QE modules so
+  it links into both `epic.x` and standalone `tau.epic.x`.  The M/S
+  wavefunction/FFT extraction still resides in `q2d_dipolar.py`; Fortran
+  consumes the exported table.  See `docs/VALIDATION_AND_ROADMAP.md` §5
+  and `docs/Q2D_MOS2_COMPARISON.md`.
 
 Validation performed:
 
@@ -687,6 +689,10 @@ Validation performed:
 | `tau.epic.x` isotropic GaAs qdir vs legacy | identical mobilities at both chemical potentials (`0.7448 m^2/Vs`) |
 | `tau.epic.x` synthetic anisotropic qdir | finite result (`0.7936 m^2/Vs` vs legacy scalar `0.7448`) without crashes; 441 qdir directions |
 | `scripts/validate_frohlich_qdir.py` | independent parser/weighted-average check passes for isotropic and anisotropic tables |
+| `scripts/validate_q2d_fortran.py` | PASS; periodic-k/q Keldysh Fortran kernel matches independent Python evaluation to 1.27e-9 relative |
+| `epic.x` with synthetic 11th-line Q2D M/S table (`si.epa.k`, MPI np=1/2) | exit 0; writes `si.epic.q2d`; MPI reduction path completes |
+| `tau.epic.x` with generated `si.epic.q2d` | exit 0; detects and adds the Q2D energy-resolved rate; mobility changes relative to zero-rate baseline |
+| local MoS2 M/S export (`q2d_dipolar.py --export-ms`, 12x12 k, q4/q6) | M(q=0)=1, finite S; q2d-only transport convergence table recorded in `docs/Q2D_MOS2_COMPARISON.md` |
 
 The qdir path uses nearest-direction lookup for `epic.x` subtraction; the
 angles are resolved at the requested `nmesh` resolution.  Mode ordering is

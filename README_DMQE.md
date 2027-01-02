@@ -18,6 +18,7 @@ are documented in
 - `src/qe8-overlay/PHonon/PH/epic.f90`
 - `src/qe8-overlay/PHonon/PH/epic_gpu_sparse.cu`
 - `src/qe8-overlay/PHonon/PH/frohlich.f90`
+- `src/qe8-overlay/PHonon/PH/q2d_keldysh_mod.f90` (Fortran periodic-k/q Q2D Keldysh kernel; linked into epic.x and tau.epic.x)
 - `src/qe8-overlay/PHonon/PH/tau.epic.f90`
 - `src/qe8-overlay/PHonon/PH/Makefile.patch`
 - `src/qe8-overlay/PHonon/PH/phq_readin.patch`
@@ -157,14 +158,16 @@ the condensed sequence is:
    An optional **10th line** of `epic.in` names a Q2D table
    (`prefix.dyn1.froh.q2d`) produced by `frohlich.x` in `lfroh_2d=.true.`
    mode.  `epic.x` adds the q→0 Q2D term to `g2`; `tau.epic.x` then skips
-   the analytic 3D Fröhlich rate.  The Q2D table contains
-   \(\alpha^{2D}=c(\epsilon^{\infty}-1)/(4\pi)\) and in-plane/out-of-plane
-   mode strengths; `q2d_s2` (default 0) is the out-of-plane `S^2` hook.  This is
-   a long-wavelength completion, not a full q-resolved 2D Keldysh/M/S model;
-   see `docs/VALIDATION_AND_ROADMAP.md` §5.
-   Wavefunction-resolved `M`/`S` and the exact 2D Keldysh integral are in
-   `scripts/q2d_dipolar.py`; `--update-q2d` fills the per-mode `S^2` values
-   in `.froh.q2d` from QE save wavefunctions before running `epic.x`.
+   the analytic 3D Fröhlich rate.
+   An optional **11th line** names a wavefunction M/S -> `|g(k,q)|^2`
+   table produced by `q2d_dipolar.py --export-ms`.  `epic.x` reads it,
+   calls the Fortran `q2d_keldysh_mod.f90` periodic-k/q Keldysh kernel and
+   writes `prefix.epic.q2d`; `tau.epic.x` adds that rate to `invtau`.
+   Supplying line 11 supersedes the legacy line-10 q→0 term.
+   Wavefunction atom/band-resolved `M`/`S` extraction from QE save files
+   remains in `scripts/q2d_dipolar.py` (no Wannier projection); the
+   Fortran module consumes the exported `|g|^2` table.  See
+   `docs/VALIDATION_AND_ROADMAP.md` §5 and `docs/Q2D_MOS2_COMPARISON.md`.
 8. **`tau.epic.x`:** use the normal input. Line 2 is the spin degeneracy
    (`2` scalar; `1` LSDA or noncollinear/SOC). Line 5 is `nmu [n_carrier]`
    where the optional carrier density is signed (positive n-type, negative
